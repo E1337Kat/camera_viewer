@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and steps 2.1–2.3 are done; next is step 2.4. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and steps 2.1–2.5 are done; next is step 2.6. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -66,7 +66,7 @@ go2rtc (checked against the repo at tag `v1.11.0`, released 2026-12-16)
 - `frame.jpeg` answers 200 with an empty body when the source cannot be opened, so check the bytes, not the status.
 - go2rtc connects to a camera on demand (step 1.2): no connection to port 554 after start-up, one while a viewer or a `frame.jpeg` request is attached, and none again within a second of the last one leaving. In `/api/streams` an idle stream has an empty `consumers` list.
 - For the cameras' level 5.0 video the MSE answer is still `video/mp4; codecs="avc1.640029"` (level 4.1). Watch for this when a real browser plays it in step 4.2.
-- `/api/ws` accepts a request with no `Origin` header; when one is sent, its host must equal the `Host` header (read in `internal/api/ws/ws.go`, not tested). The proxy in step 2.6 must therefore not pass the browser's `Origin` upstream.
+- `/api/ws` accepts a request with no `Origin` header; when one is sent, its host must equal the `Host` header (read in `internal/api/ws/ws.go`). The proxy therefore does not pass the browser's `Origin` upstream: it opens its own connection, which carries no `Origin` and no cookie, and the real go2rtc accepts that (step 2.5).
 - In `docker compose ps`, the PORTS column shows `1984/tcp, 8554-8555/tcp, 8555/udp` for go2rtc. Those are ports the image declares, not published ones. A published port is written `0.0.0.0:1984->1984/tcp`, and `docker port <container>` prints nothing when there is none.
 - The go2rtc API is dangerous if exposed: its README says API access can lead to full server access through `exec`/`echo` sources. Hence invariant 2 in `CLAUDE.md`.
 - PCMA camera audio is repackaged to FLAC for MSE automatically; no transcoding config is needed (relevant to §7 only).
@@ -129,7 +129,7 @@ HTTP surface of the app, complete:
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /healthz` | none | Liveness. Returns `ok` and nothing else. |
-| `POST /api/login` | none, throttled | JSON `{username, password, code}` → 204 and cookie, or 401, or 429. |
+| `POST /api/login` | none, throttled from step 5.1 | JSON `{username, password, code}` → 204 and cookie, or 401, or (from step 5.1) 429. A body that is not that JSON gets 400. |
 | `POST /api/logout` | session | Ends the session and its open streams. |
 | `GET /api/session` | session | `{username, cameras: [{id, label}]}` or 401. Elm calls this on load. |
 | `GET /api/stream/{id}` | session | WebSocket, proxied to go2rtc. |
@@ -172,13 +172,10 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 - [ ] **2.4 Sessions and auth routes.** Needs 2.3.
   Do: keep each user's last accepted TOTP step in memory and pass it to `totp::verify`, which returns the new one (a restart forgets it, so a code seen in the last 90 seconds could be used once more; accepted). `session.rs` with a 32-byte random token, an in-memory store keyed by the token's SHA-256, and absolute expiry from `session_ttl_hours`. Cookie `__Host-session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Routes `login`, `logout`, `session`. Login takes username, password and code in one request, checks both factors every time without stopping at the first failure, and answers every kind of failure with the same 401. A session extractor that returns 401. Reject any POST whose `Origin` header is missing or differs from `public_origin`. Send `Cache-Control: no-store` on `/api/*`.
   Done when: tests cover login → session → logout → 401; right password with wrong code → 401; right code with wrong password → 401; the two 401 bodies are identical; the exact cookie attributes; an expired session; a wrong `Origin`.
-- [ ] **2.5 Login throttle.** Needs 2.4.
-  Do: `throttle.rs` counting failed logins in two ways: 5 per client address in 15 minutes, and 5 per username in 15 minutes. Either limit gives 429 with `Retry-After`. Take the address from the `X-Forwarded-For` entry that Caddy sets. Keep counts in memory and prune old entries. Put a comment on the per-username limit explaining the trade: it caps guessing of the 6-digit code even from many addresses, at the cost that someone who knows a username can block new logins for that user (open sessions keep working).
-  Done when: tests show the 6th failure from one address gets 429, the 6th failure for one username from six different addresses gets 429, one address's count does not affect another's, and the window expires.
-- [ ] **2.6 Stream proxy.** Needs 2.4 and 1.1.
+- [ ] **2.5 Stream proxy.** Needs 2.4 and 1.1.
   Do: `stream.rs`: `GET /api/stream/{id}` upgrades only with a valid session, a matching `Origin`, and an `id` found in the configured cameras. The app builds the upstream URL `…/api/ws?src=<id>` itself. Upstream → client: forward frames unchanged. Client → upstream: forward only text frames whose JSON `type` is `mse`; drop everything else. Close both sides when either closes, and within a few seconds of the session's logout or expiry.
   Done when: tests with an in-process fake upstream cover no cookie → 401, unknown id → 404, wrong `Origin` → 403, frame pass-through, filtering of a `webrtc/offer` message, and close on logout. An ignored-by-default end-to-end test (`cargo test -- --ignored`, target from `E2E_*` variables) logs in, opens `cam1`, and receives the MP4 header message followed by binary frames from the real go2rtc.
-- [ ] **2.7 Static files and security headers.** Needs 2.1.
+- [ ] **2.6 Static files and security headers.** Needs 2.1.
   Do: serve the UI directory; add `Content-Security-Policy` (`default-src 'self'`, `connect-src 'self'` plus the `wss://` form of `public_origin`, `media-src 'self' blob:`, `frame-ancestors 'none'`, no inline script), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
   Done when: a test asserts the headers on `/` and on an API route; a placeholder `index.html` is served.
 
@@ -206,16 +203,19 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 
 ### M5 — Remote access
 
-Public exposure is 5.1 then 5.2. A VPN-only instance skips 5.1 and does 5.3, then the 5.2 checks that still apply. Both can be set up; `MODE` in `.env` picks which one runs.
+Public exposure is 5.1, 5.2, then 5.3. A VPN-only instance can skip 5.1 and 5.2 and does 5.4, then the 5.3 checks that still apply. Both can be set up; `MODE` in `.env` picks which one runs.
 
-- [ ] **5.1 Public certificate.** Needs M4 and 1.2.
+- [ ] **5.1 Login throttle.** Needs 2.4 and 3.2. Moved here from M2 on the user's decision (2026-12-30): it is not needed to get a working viewer on the LAN. It must be done before 5.2, because until it exists nothing limits how often a password or a code can be guessed.
+  Do: `throttle.rs` counting failed logins in two ways: 5 per client address in 15 minutes, and 5 per username in 15 minutes. Either limit gives 429 with `Retry-After`. Take the address from the `X-Forwarded-For` entry that Caddy sets. Keep counts in memory and prune old entries. Put a comment on the per-username limit explaining the trade: it caps guessing of the 6-digit code even from many addresses, at the cost that someone who knows a username can block new logins for that user (open sessions keep working).
+  Done when: tests show the 6th failure from one address gets 429, the 6th failure for one username from six different addresses gets 429, one address's count does not affect another's, and the window expires.
+- [ ] **5.2 Public certificate.** Needs M4, 1.2 and 5.1.
   USER: forward WAN TCP 443 to <server LAN address>:8443 on the router (or pick the alternative in §8).
   Do: `caddy/public.Caddyfile` serving `{$PUBLIC_HOST}` with `disable_http_challenge`; in public mode publish `8443:443`; set `public_origin` to match. Use the Let's Encrypt **staging** CA first; switch to production once staging issues a certificate.
   Done when: `curl https://$PUBLIC_HOST/healthz` succeeds with a trusted certificate and no `-k`.
-- [ ] **5.2 Outside check and runbook.** Needs 5.1 or 5.3.
+- [ ] **5.3 Outside check and runbook.** Needs 5.2 or 5.4.
   Do, from outside the LAN (phone on mobile data): confirm that login with a code works and both cameras play; a correct password with a wrong code is refused; `/api/session` and `/api/stream/cam1` without a cookie give 401; ports 1984, 8554 and 8555 on the public host are closed; six bad logins give 429. Write the runbook in `README.md`: first-time setup, adding a user and scanning their QR code, replacing a lost phone (re-run `add-user`), rotating a password, switching between public and private mode, updating pinned versions (go2rtc image and vendored `video-rtc.js` move together), reading logs.
   Done when: every check above is recorded as passed, and a new reader could deploy from the README alone.
-- [ ] **5.3 VPN-only mode.** Needs M4. Does not need 5.1.
+- [ ] **5.4 VPN-only mode.** Needs M4. Does not need 5.1 or 5.2.
   Do: write a "Using it over a VPN" section in `README.md`. App side: `MODE=private`, with `PRIVATE_HOST` and `BIND_ADDR` set to the server's VPN address, so Caddy listens on the VPN interface only and the router forwards nothing. Certificate: how to install Caddy's root certificate on a phone and a laptop so the browser trusts the site, and what happens without it. ZeroTier checklist, written from the current ZeroTier docs and tried on the user's devices: join the network, authorise each member, confirm a direct or relayed path, the firewall port it needs, and the usual reasons a peer stays unreachable. Keep the section VPN-neutral where it can be; the app only needs an address to bind to.
   USER: join a phone to the VPN and try it on mobile data.
   Done when: from a device on the VPN and off the home Wi-Fi, login and both cameras work at the VPN address; with the VPN switched off the address is unreachable; `ss -tln` shows Caddy listening only on the VPN address.

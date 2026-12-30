@@ -30,4 +30,4 @@ Never commit the real files.
 
 ## Setup, usage and upkeep
 
-To be written as the build reaches each part (plan steps 5.2 and 5.3).
+To be written as the build reaches each part (plan steps 5.3 and 5.4).
