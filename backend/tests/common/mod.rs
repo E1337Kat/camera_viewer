@@ -10,6 +10,7 @@
 pub mod fake_go2rtc;
 
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -62,7 +63,13 @@ label = "Back room"
 "#
     );
     let config = config::parse(&config_text).expect("the test config is valid");
-    Arc::new(AppState::new(config))
+    Arc::new(AppState::new(config, test_ui_directory()))
+}
+
+/// A stand-in for the built UI: `backend/tests/ui`, which holds one small
+/// `index.html`. The tests then need neither Elm nor `frontend/`.
+pub fn test_ui_directory() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui")
 }
 
 pub fn unix_time_now() -> u64 {

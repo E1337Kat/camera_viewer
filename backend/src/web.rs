@@ -2,16 +2,20 @@
 //! `PLAN.md` §4 lists the complete surface.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::header::{CACHE_CONTROL, ORIGIN};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, ORIGIN, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use tower_http::services::ServeDir;
 
 use crate::auth;
 use crate::config::Config;
@@ -21,21 +25,31 @@ use crate::stream;
 /// Everything the request handlers share. It lives as long as the process.
 pub struct AppState {
     pub config: Config,
+    /// The folder that holds the built UI (`frontend/build.sh` makes it).
+    /// Everything in it is public: it is served to visitors who are not
+    /// logged in.
+    pub ui_directory: PathBuf,
     pub sessions: SessionStore,
     /// For each user, the time step of the one-time code they last logged in
     /// with. `auth::login` uses it to refuse a code that was already used.
     /// A restart forgets it, so a code seen in the 90 seconds before a
     /// restart could be used once more; that is accepted.
     pub(crate) last_totp_step_by_username: Mutex<HashMap<String, u64>>,
+    /// The `Content-Security-Policy` header sent with every answer. It
+    /// depends only on the config, so it is built once.
+    content_security_policy: HeaderValue,
 }
 
 impl AppState {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, ui_directory: PathBuf) -> Self {
         let sessions = SessionStore::new(config.session_ttl_hours);
+        let content_security_policy = content_security_policy(&config.public_origin);
         Self {
             config,
+            ui_directory,
             sessions,
             last_totp_step_by_username: Mutex::new(HashMap::new()),
+            content_security_policy,
         }
     }
 }
@@ -48,11 +62,23 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/logout", post(auth::logout))
         .route("/api/session", get(auth::session))
         .route("/api/stream/{id}", get(stream::stream))
+        // Any other path is looked up as a file in the UI directory, and `/`
+        // gives its `index.html`. This needs no login: the UI holds no
+        // secrets, and it is where the login form lives. `ServeDir` answers
+        // 404 for a path with `..` in it, so a request cannot climb out of
+        // the directory.
+        .fallback_service(ServeDir::new(&state.ui_directory))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             refuse_posts_from_other_sites,
         ))
         .layer(middleware::from_fn(forbid_caching_of_api_answers))
+        // Added last, so it is outermost and also covers the answers that the
+        // layers above give themselves, such as a refused POST.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            add_security_headers,
+        ))
         .with_state(state)
 }
 
@@ -113,4 +139,52 @@ async fn forbid_caching_of_api_answers(request: Request, next: Next) -> Response
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
+}
+
+/// Adds the headers that limit what a browser will do with our answers.
+/// They go on every answer, not only on pages, so that no route is forgotten.
+async fn add_security_headers(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        state.content_security_policy.clone(),
+    );
+    // Use the `Content-Type` we send and never guess one from the content. A
+    // browser that guesses could run a file as script that we sent as text.
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    // Tell no other site which of our addresses a visitor came from.
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response
+}
+
+/// Builds the `Content-Security-Policy` header: the list of places our page
+/// may load things from. If a flaw ever let an attacker put markup into the
+/// page, this is what stops it from running their script or sending the
+/// video elsewhere.
+///
+/// - `default-src 'self'`: script, styles and images come only from files on
+///   this site. Inline script is not allowed, which is why the page starts
+///   Elm from `main.js`.
+/// - `connect-src`: requests and WebSockets go only to this site. Browsers
+///   that follow the older version of the standard do not count a `wss://`
+///   address as `'self'`, so the WebSocket form of our origin is named too.
+/// - `media-src blob:`: the player hands the video to the `<video>` element
+///   through a `blob:` address (Media Source Extensions).
+/// - `frame-ancestors 'none'`: no other site may show ours inside a frame,
+///   where it could trick a visitor into clicking.
+fn content_security_policy(public_origin: &str) -> HeaderValue {
+    let websocket_origin = public_origin.replacen("https://", "wss://", 1);
+    let policy = format!(
+        "default-src 'self'; \
+         connect-src 'self' {websocket_origin}; \
+         media-src 'self' blob:; \
+         frame-ancestors 'none'"
+    );
+    HeaderValue::from_str(&policy)
+        .expect("config.rs allows only host name characters in public_origin")
 }

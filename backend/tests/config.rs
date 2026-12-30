@@ -179,6 +179,12 @@ fn each_bad_setting_is_refused_with_a_message_that_names_it() {
             "`public_origin`",
         ),
         (
+            "origin would add a rule to the Content-Security-Policy",
+            "example.net\"",
+            "example.net;script-src\"",
+            "`public_origin`",
+        ),
+        (
             "origin is missing",
             "public_origin = \"https://cameras.example.net\"",
             "",

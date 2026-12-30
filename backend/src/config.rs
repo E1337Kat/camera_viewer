@@ -165,16 +165,22 @@ fn required(value: Option<String>, field: &str) -> Result<String, String> {
 /// `public_origin` is compared with the browser's `Origin` header, and the app
 /// appends its own path to `go2rtc_url`. A trailing slash or a path would
 /// quietly break either one, so it is refused here instead.
+///
+/// `public_origin` is also written into the `Content-Security-Policy` header
+/// (`web.rs`), where a space or a `;` would start a new rule. So this allows
+/// only the characters a host name, an IP address and a port are made of,
+/// rather than refusing a list of known separators.
 fn check_scheme_and_host(value: &str, scheme: &str, field: &str) -> Result<(), String> {
     let Some(host_and_port) = value.strip_prefix(scheme) else {
         return Err(format!("`{field}` must start with {scheme}"));
     };
-    let is_separator =
-        |character: char| matches!(character, '/' | '?' | '#') || character.is_whitespace();
-    if host_and_port.is_empty() || host_and_port.contains(is_separator) {
+    let is_allowed = |character: char| {
+        character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | ':' | '[' | ']')
+    };
+    if host_and_port.is_empty() || !host_and_port.chars().all(is_allowed) {
         return Err(format!(
-            "`{field}` must be {scheme} followed by a host and an optional port, \
-             with no path and no trailing slash"
+            "`{field}` must be {scheme} followed by a host and an optional port \
+             and nothing else: no path, no trailing slash, no spaces"
         ));
     }
     Ok(())

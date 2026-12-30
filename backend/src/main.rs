@@ -53,6 +53,8 @@ async fn run() -> Result<(), String> {
         )
     })?;
 
+    let ui_directory = ui_directory_from_environment()?;
+
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
@@ -66,7 +68,7 @@ async fn run() -> Result<(), String> {
         "started"
     );
 
-    let state = Arc::new(web::AppState::new(config));
+    let state = Arc::new(web::AppState::new(config, ui_directory));
     axum::serve(listener, web::router(state))
         .with_graceful_shutdown(wait_for_stop_request(terminate_signal))
         .await
@@ -86,6 +88,28 @@ fn config_path_from_argument_or_environment() -> Result<PathBuf, String> {
             "no config file given: pass its path as the first argument or set APP_CONFIG"
                 .to_string()
         })
+}
+
+/// The folder that holds the built UI, from `APP_UI_DIR`. The image sets it
+/// (see the `Dockerfile`); outside Docker it is `frontend/dist`.
+fn ui_directory_from_environment() -> Result<PathBuf, String> {
+    let ui_directory = std::env::var_os("APP_UI_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            "no UI directory given: set APP_UI_DIR to the folder that frontend/build.sh fills \
+             (frontend/dist)"
+                .to_string()
+        })?;
+
+    // Checked now because a wrong path would otherwise start without
+    // complaint and then answer every page with 404.
+    if !ui_directory.join("index.html").is_file() {
+        return Err(format!(
+            "refusing to start, UI directory {} has no index.html: run frontend/build.sh",
+            ui_directory.display()
+        ));
+    }
+    Ok(ui_directory)
 }
 
 /// Finishes when the process is asked to stop: SIGTERM from `docker stop`, or
