@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2 and step 3.1 are done. Steps 3.2 and 4.1 have code in the repository but their "Done when" checks have not been run, so their boxes are open; next is step 3.2. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2 and M3 are done. Step 4.1 has code in the repository but its "Done when" checks have not been run, so its box is open; next is step 4.1. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -75,7 +75,7 @@ TLS
 - Let's Encrypt validates HTTP-01 on port 80 only and TLS-ALPN-01 on port 443 only. ([challenge types](https://letsencrypt.org/docs/challenge-types/))
 - Caddy 2.11.9 enables both challenges by default and accepts those ports being forwarded to other internal ports. `tls { issuer acme { disable_http_challenge } }` leaves TLS-ALPN only. ([automatic HTTPS](https://caddyserver.com/docs/automatic-https), [tls directive](https://caddyserver.com/docs/caddyfile/directives/tls))
 - Private mode on a bare IP needs `default_sni` (found in step 3.2). Clients send no server name for an IP address; Caddy then looks for a certificate for the address the connection arrived on, which inside Docker is the container's own, and ends the handshake with `tlsv1 alert internal error`. `default_sni {$PRIVATE_HOST}` fixes it.
-- Client addresses survive Docker's port publishing (step 3.2): a request made on the host to its LAN address reached the upstream with `X-Forwarded-For: <server LAN address>`, and a forged `X-Forwarded-For` was discarded. Host networking is not needed. Not yet seen from a second device.
+- Client addresses survive Docker's port publishing (step 3.2): a request made on the host to its LAN address reached the upstream with `X-Forwarded-For: <server LAN address>`, and a forged `X-Forwarded-For` was discarded. Host networking is not needed. A second device on the LAN also reached Caddy with its own address, not the Docker bridge's. The app itself logs no addresses; these were read from the forwarded header and from Caddy's open connections.
 - Caddy also listens on port 80 inside its container, to redirect to HTTPS. That port is not published.
 - DNS-01 is not an option: the DDNS provider in use documents no way to set TXT records for its hostnames.
 
@@ -200,7 +200,7 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 - [x] **3.1 Image and Compose service.** Needs M2.
   Do: a multi-stage `Dockerfile` (Elm build, Rust release build, slim runtime running as a non-root user); an `app` service in `compose.yaml` with `config/app.toml` mounted read-only, no `ports:`, and `depends_on: go2rtc`. A `compose.dev.yaml` that bind-mounts `frontend/dist` so UI edits need no image rebuild. `docker compose run --rm app add-user` must work, since that is how users are created on a deployed instance.
   Done when: `docker compose up -d --build` leaves both services healthy, `/healthz` answers from inside the network, and `add-user` runs in the container.
-- [ ] **3.2 Caddy in private mode.** Needs 3.1.
+- [x] **3.2 Caddy in private mode.** Needs 3.1.
   Do: a `caddy` service, the only one with `ports:`, published as `${BIND_ADDR}:8443:8443` and loading `caddy/${MODE}.Caddyfile`. `caddy/private.Caddyfile` serves `https://{$PRIVATE_HOST}:8443` with `tls internal`, an HSTS header, and `reverse_proxy app:8080`. Persist Caddy's data volume. For this step set `PRIVATE_HOST` and `BIND_ADDR` to the LAN address.
   USER: if `ufw` is active, allow 8443/tcp.
   Done when: `curl -k https://$PRIVATE_HOST:8443/healthz` works from the host; a login and a camera stream work through Caddy (the end-to-end test from 2.5 runs the app in-process and cannot check this; use a throwaway user, or give that test a base URL to aim at); the app log shows the caller's real LAN address rather than a Docker bridge address (if not, run Caddy with host networking and note it in §3); Caddy's is the only new listening port on the host, and only on `BIND_ADDR`.
