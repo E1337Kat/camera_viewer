@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0 and M1 are done; next is step 2.1. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and step 2.1 are done; next is step 2.2. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -84,6 +84,8 @@ Two-factor
 
 Toolchain versions
 - Rust stable 1.101.0. Crates: axum 0.8.9 (feature `ws`, MSRV 1.80), tokio 1.55, tokio-tungstenite 0.30.0, argon2 0.6.0, tower-http 0.7.1, toml 1.2, rand 0.10.
+- Resolved in step 2.1 and pinned by `backend/Cargo.lock`: axum 0.8.9, tokio 1.55.1, toml 1.2.3, serde 1.0.230, tracing 0.1.45, tracing-subscriber 0.3.24, and tower 0.5.3 for tests. `tracing_subscriber::fmt()` logs at INFO and above unless told otherwise, and writes to stdout unless given a writer.
+- The toml crate's error text prints the source line where the mistake is, and for a value of the wrong type it quotes the value. In `app.toml` that line can be a password hash or a TOTP secret, so `config.rs` reports only the line and column (`toml::de::Error::span`).
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
 
 Deployment host
@@ -92,6 +94,7 @@ Deployment host
 - Host port 80 is not available to this project, so HTTP-01 is not used.
 
 **Not yet verified — check at the step named**
+- The app still stops promptly on SIGTERM while a stream WebSocket is open (axum's graceful shutdown waits for open connections) → step 2.6.
 - Caddy sees real client addresses through Docker's port publishing, which the per-address login throttle depends on → step 3.2.
 - Playback on the user's phone → step 4.3.
 - Caddy gets a certificate when only WAN 443 is forwarded (inferred from the docs) → step 5.1.
@@ -104,9 +107,11 @@ Deployment host
 PLAN.md  CLAUDE.md  README.md  compose.yaml  Dockerfile  .env.example
 caddy/     private.Caddyfile  public.Caddyfile
 config/    app.example.toml  go2rtc.example.yaml      (real app.toml, go2rtc.yaml are gitignored)
-backend/   Cargo.toml  src/{main,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
+backend/   Cargo.toml  Cargo.lock  src/{main,lib,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
 frontend/  elm.json  src/Main.elm  static/{index.html,main.js,cam-player.js,video-rtc.js,style.css}
 ```
+
+`main.rs` only starts the server. Everything else is in the library (`lib.rs` lists the modules) so that the tests in `backend/tests/` can call it in-process.
 
 `.env` (gitignored) selects the access mode: `MODE` (`private` or `public`), `PRIVATE_HOST`, `PUBLIC_HOST`, `BIND_ADDR`, `ACME_EMAIL`.
 
@@ -148,7 +153,7 @@ HTTP surface of the app, complete:
 
 Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. Handler tests call the router in-process; they need no network.
 
-- [ ] **2.1 Skeleton and config.** Needs 0.2.
+- [x] **2.1 Skeleton and config.** Needs 0.2.
   Do: axum app, `config.rs` that loads and validates `app.toml` (path from an argument or `APP_CONFIG`), `GET /healthz`, `tracing` logs, graceful shutdown on SIGTERM. Refuse to start on an invalid config, with a message that names the field. A user without a password hash or without a TOTP secret is an invalid config.
   Done when: tests cover a good config and three bad ones (one being a user with no TOTP secret); `cargo run` serves `/healthz`.
 - [ ] **2.2 Password hashing.** Needs 2.1.

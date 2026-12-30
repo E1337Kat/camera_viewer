@@ -1,0 +1,80 @@
+//! Starts the server: find the config file, check it, listen, and stop cleanly.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use private_webcam::{config, web};
+use tokio::net::TcpListener;
+use tokio::signal::unix::{Signal, SignalKind, signal};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    // Logs go to stderr at INFO and above. `docker compose logs` shows them.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
+
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            tracing::error!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the server until it is asked to stop. An error is a message for the
+/// operator saying why the app could not start or keep running.
+async fn run() -> Result<(), String> {
+    let config_path = config_path_from_argument_or_environment()?;
+    let config = config::load(&config_path).map_err(|problem| {
+        format!(
+            "refusing to start, config file {}: {problem}",
+            config_path.display()
+        )
+    })?;
+
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
+    let terminate_signal = signal(SignalKind::terminate())
+        .map_err(|error| format!("cannot watch for the stop signal: {error}"))?;
+
+    tracing::info!(
+        listen = %config.listen,
+        users = config.users.len(),
+        cameras = config.cameras.len(),
+        "started"
+    );
+
+    axum::serve(listener, web::router())
+        .with_graceful_shutdown(wait_for_stop_request(terminate_signal))
+        .await
+        .map_err(|error| format!("server stopped with an error: {error}"))?;
+
+    tracing::info!("stopped");
+    Ok(())
+}
+
+/// The config file's path: the first command-line argument, or else `APP_CONFIG`.
+fn config_path_from_argument_or_environment() -> Result<PathBuf, String> {
+    std::env::args_os()
+        .nth(1)
+        .or_else(|| std::env::var_os("APP_CONFIG"))
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            "no config file given: pass its path as the first argument or set APP_CONFIG"
+                .to_string()
+        })
+}
+
+/// Finishes when the process is asked to stop: SIGTERM from `docker stop`, or
+/// Ctrl-C in a terminal. axum then stops accepting connections and lets
+/// requests that are already running finish.
+async fn wait_for_stop_request(mut terminate_signal: Signal) {
+    tokio::select! {
+        _ = terminate_signal.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    tracing::info!("stop requested, finishing open requests");
+}
