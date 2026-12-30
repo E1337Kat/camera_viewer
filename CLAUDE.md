@@ -43,6 +43,7 @@ Do not weaken any of these without the user's explicit approval. If a task seems
 - Backend, run from `backend/`: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt`. All three must be clean before a backend step is finished.
 - Run the backend outside Docker: `cargo run -- path/to/app.toml` from `backend/` (or set `APP_CONFIG`). Use a scratch config that listens on `127.0.0.1` and a spare port; the real `config/app.toml` is for the container.
 
+- End-to-end test against the real go2rtc, from `backend/` (the address is the container's on the Compose network; do not write it into a committed file): `E2E_GO2RTC_URL="ws://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q go2rtc)"):1984" cargo test --test e2e -- --ignored`
 - Add a user: `cargo run -- add-user` from `backend/`, in a real terminal (it asks for a name and a hidden password). It writes no file; it prints the `[[users]]` block for `config/app.toml` and a QR code. Its output is secret.
 
 More to be added as steps land (frontend build).

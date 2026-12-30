@@ -88,7 +88,7 @@ Two-factor
 - Checked in step 2.3 with an independent TOTP written in Python (standard library only): its code for a secret printed by `add-user` was accepted by `totp::verify`, and refused the second time. The user then scanned the QR code from `add-user` with an authenticator app, and the app's code matched the server's.
 
 Toolchain versions
-- Rust stable 1.101.0. Crates: axum 0.8.9 (feature `ws`, MSRV 1.80), tokio 1.55, tokio-tungstenite 0.30.0, argon2 0.6.0, tower-http 0.7.1, toml 1.2, rand 0.10.
+- Rust stable 1.101.0. Crates: axum 0.8.9 (feature `ws`, MSRV 1.80), tokio 1.55, tokio-tungstenite 0.30.0 (the app uses 0.29; see the stream proxy note below), argon2 0.6.0, tower-http 0.7.1, toml 1.2, rand 0.10.
 - Resolved in step 2.1 and pinned by `backend/Cargo.lock`: axum 0.8.9, tokio 1.55.1, toml 1.2.3, serde 1.0.230, tracing 0.1.45, tracing-subscriber 0.3.24, and tower 0.5.3 for tests. `tracing_subscriber::fmt()` logs at INFO and above unless told otherwise, and writes to stdout unless given a writer.
 - The toml crate's error text prints the source line where the mistake is, and for a value of the wrong type it quotes the value. In `app.toml` that line can be a password hash or a TOTP secret, so `config.rs` reports only the line and column (`toml::de::Error::span`).
 - argon2 0.6.0 (resolved in step 2.2 with password-hash 0.6.1 and phc 0.6.1; read in the crate source). The 0.6 API differs from 0.5 examples: `Argon2::default().hash_password(bytes)` makes the random salt itself (default feature `getrandom`), and there is no `SaltString` or `OsRng` to pass. The parsed hash type is `argon2::password_hash::phc::PasswordHash`. `Argon2::default()` is argon2id, version 19, `m=19456` (19 MiB), `t=2`, `p=1`. `verify_password` takes the cost settings from the stored hash, not from the `Argon2` value, and compares outputs in constant time.
@@ -96,6 +96,9 @@ Toolchain versions
 - Resolved in step 2.4 and read in the crate sources: rand 0.10.5 and sha2 0.11.3. `rand::fill(&mut bytes[..])` fills from the thread-local generator, a ChaCha12 stream seeded from the operating system and reseeded every 64 kB. `Sha256::digest(bytes).into()` gives a `[u8; 32]`.
 - axum 0.8: an extractor implements `FromRequestParts<S>` with a plain `async fn` (no `#[async_trait]`). Middleware is `axum::middleware::from_fn` / `from_fn_with_state`. `Router::layer` also wraps the 404 fallback, so `/api/` paths that do not exist get `no-store` too. axum logs a rejected extractor's message at TRACE under the target `axum::rejection`, and for JSON that message can quote the body; `auth::login` takes the body as a `Result` and drops the rejection unread, and logging must stay at INFO or above.
 - The session cookie as sent: `__Host-session=<64 hex characters>; Max-Age=<session seconds>; Path=/; Secure; HttpOnly; SameSite=Strict`. Logout sends the same with an empty value and `Max-Age=0`.
+- Stream proxy (step 2.5). axum 0.8.9 itself depends on tokio-tungstenite 0.29.0, so the app uses 0.29 as well and the build holds one copy (0.30.0 exists; move when axum does). Also added: futures-util 0.3.34, serde_json 1.0.158, and the `ws` feature of axum. axum's and tungstenite's `Message` types are separate; text is copied across and binary `Bytes` are handed over without copying.
+- go2rtc reads a player message as `{type, value}` only, and for `mse` the value is a codec list (`internal/api/ws/ws.go`, `internal/mp4/ws.go`). It picks the stream from the `src` in the URL, which the app builds. `stream.rs` rebuilds the message from those two fields.
+- An open stream asks every 2 seconds whether its session is still live, which is how logout and expiry close it. Measured against the real go2rtc with both cameras open: SIGTERM stopped the app in 0.01 s with exit code 0 (an upgraded WebSocket does not hold up axum's graceful shutdown), both streams closed, and go2rtc's connections to the cameras went from 2 back to 0.
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
 
 Deployment host
@@ -121,7 +124,7 @@ backend/   Cargo.toml  Cargo.lock  src/{main,lib,auth,cli,config,password,totp,s
 frontend/  elm.json  build.sh  src/{Main,Api}.elm  static/{index.html,main.js,cam-player.js,video-rtc.js,style.css}
 ```
 
-`main.rs` only starts the server. Everything else is in the library (`lib.rs` lists the modules) so that the tests in `backend/tests/` can call it in-process.
+`main.rs` only starts the server. Everything else is in the library (`lib.rs` lists the modules) so that the tests in `backend/tests/` can call it in-process. `web.rs` holds the router, the shared state and the rules for every request (the `Origin` check, `no-store`); `auth.rs` holds login, logout, the session route, the cookie and the logged-in check. Handler tests share `tests/common/mod.rs`; the stream tests also use the stand-in go2rtc in `tests/common/fake_go2rtc.rs`.
 
 `.env` (gitignored) selects the access mode: `MODE` (`private` or `public`), `PRIVATE_HOST`, `PUBLIC_HOST`, `BIND_ADDR`, `ACME_EMAIL`.
 
@@ -135,7 +138,7 @@ HTTP surface of the app, complete:
 | `POST /api/login` | none, throttled from step 5.1 | JSON `{username, password, code}` → 204 and cookie, or 401, or (from step 5.1) 429. A body that is not that JSON gets 400. |
 | `POST /api/logout` | session | Ends the session and its open streams. |
 | `GET /api/session` | session | `{username, cameras: [{id, label}]}` or 401. Elm calls this on load. |
-| `GET /api/stream/{id}` | session | WebSocket, proxied to go2rtc. |
+| `GET /api/stream/{id}` | session | WebSocket, proxied to go2rtc. 403 without our `Origin`, 404 for an id not in the config, 502 if go2rtc cannot be reached. |
 | `GET /*` | none | Static UI files. The UI shell is public; it contains no secrets. |
 
 Every POST needs an `Origin` header equal to `public_origin`, or it gets 403 before anything else is looked at. Every 401, 403 and 400 has an empty body.
@@ -177,7 +180,7 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 - [x] **2.4 Sessions and auth routes.** Needs 2.3.
   Do: keep each user's last accepted TOTP step in memory and pass it to `totp::verify`, which returns the new one (a restart forgets it, so a code seen in the last 90 seconds could be used once more; accepted). `session.rs` with a 32-byte random token, an in-memory store keyed by the token's SHA-256, and absolute expiry from `session_ttl_hours`. Cookie `__Host-session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Routes `login`, `logout`, `session`. Login takes username, password and code in one request, checks both factors every time without stopping at the first failure, and answers every kind of failure with the same 401. A session extractor that returns 401. Reject any POST whose `Origin` header is missing or differs from `public_origin`. Send `Cache-Control: no-store` on `/api/*`.
   Done when: tests cover login → session → logout → 401; right password with wrong code → 401; right code with wrong password → 401; the two 401 bodies are identical; the exact cookie attributes; an expired session; a wrong `Origin`.
-- [ ] **2.5 Stream proxy.** Needs 2.4 and 1.1.
+- [x] **2.5 Stream proxy.** Needs 2.4 and 1.1.
   Do: `stream.rs`: `GET /api/stream/{id}` upgrades only with a valid session, a matching `Origin`, and an `id` found in the configured cameras. The app builds the upstream URL `…/api/ws?src=<id>` itself. Upstream → client: forward frames unchanged. Client → upstream: forward only text frames whose JSON `type` is `mse`; drop everything else. Close both sides when either closes, and within a few seconds of the session's logout or expiry.
   Done when: tests with an in-process fake upstream cover no cookie → 401, unknown id → 404, wrong `Origin` → 403, frame pass-through, filtering of a `webrtc/offer` message, and close on logout. An ignored-by-default end-to-end test (`cargo test -- --ignored`, target from `E2E_*` variables) logs in, opens `cam1`, and receives the MP4 header message followed by binary frames from the real go2rtc.
 - [ ] **2.6 Static files and security headers.** Needs 2.1.
