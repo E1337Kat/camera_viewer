@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and step 2.1 are done; next is step 2.2. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and steps 2.1–2.2 are done; next is step 2.3. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -86,6 +86,8 @@ Toolchain versions
 - Rust stable 1.101.0. Crates: axum 0.8.9 (feature `ws`, MSRV 1.80), tokio 1.55, tokio-tungstenite 0.30.0, argon2 0.6.0, tower-http 0.7.1, toml 1.2, rand 0.10.
 - Resolved in step 2.1 and pinned by `backend/Cargo.lock`: axum 0.8.9, tokio 1.55.1, toml 1.2.3, serde 1.0.230, tracing 0.1.45, tracing-subscriber 0.3.24, and tower 0.5.3 for tests. `tracing_subscriber::fmt()` logs at INFO and above unless told otherwise, and writes to stdout unless given a writer.
 - The toml crate's error text prints the source line where the mistake is, and for a value of the wrong type it quotes the value. In `app.toml` that line can be a password hash or a TOTP secret, so `config.rs` reports only the line and column (`toml::de::Error::span`).
+- argon2 0.6.0 (resolved in step 2.2 with password-hash 0.6.1 and phc 0.6.1; read in the crate source). The 0.6 API differs from 0.5 examples: `Argon2::default().hash_password(bytes)` makes the random salt itself (default feature `getrandom`), and there is no `SaltString` or `OsRng` to pass. The parsed hash type is `argon2::password_hash::phc::PasswordHash`. `Argon2::default()` is argon2id, version 19, `m=19456` (19 MiB), `t=2`, `p=1`. `verify_password` takes the cost settings from the stored hash, not from the `Argon2` value, and compares outputs in constant time.
+- One password check takes about 20 ms in a release build on the deployment host and about 430 ms in a debug build. A check for an unknown user (against the dummy hash in `password.rs`) took the same time over 100 runs each: median 20.0 ms for both.
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
 
 Deployment host
@@ -156,7 +158,7 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 - [x] **2.1 Skeleton and config.** Needs 0.2.
   Do: axum app, `config.rs` that loads and validates `app.toml` (path from an argument or `APP_CONFIG`), `GET /healthz`, `tracing` logs, graceful shutdown on SIGTERM. Refuse to start on an invalid config, with a message that names the field. A user without a password hash or without a TOTP secret is an invalid config.
   Done when: tests cover a good config and three bad ones (one being a user with no TOTP secret); `cargo run` serves `/healthz`.
-- [ ] **2.2 Password hashing.** Needs 2.1.
+- [x] **2.2 Password hashing.** Needs 2.1.
   Do: `password.rs` with two functions, hash and verify, using argon2id with the crate defaults. Verification runs on `spawn_blocking`. Verify against a dummy hash when the username is unknown so timing does not reveal valid names.
   Done when: tests cover the right password, a wrong one, and an unknown user.
 - [ ] **2.3 TOTP and the `add-user` command.** Needs 2.2.

@@ -11,6 +11,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::password;
+
 /// One week. Used when `session_ttl_hours` is left out of the file.
 const DEFAULT_SESSION_TTL_HOURS: u64 = 168;
 
@@ -204,7 +206,7 @@ fn validate_user(raw_user: RawUser) -> Result<User, String> {
     // Passwords are stored only as argon2id hashes. Anything else here is a
     // plain password, a placeholder, or a weaker hash, and none may be used.
     let password_hash = required(raw_user.password_hash, "password_hash")?;
-    if !password_hash.starts_with("$argon2id$") {
+    if !password::is_argon2id_hash(&password_hash) {
         return Err(
             "`password_hash` must be an argon2id hash made by the add-user command".to_string(),
         );

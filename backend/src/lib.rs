@@ -4,4 +4,5 @@
 //! library so that the tests in `backend/tests/` can call them directly.
 
 pub mod config;
+pub mod password;
 pub mod web;

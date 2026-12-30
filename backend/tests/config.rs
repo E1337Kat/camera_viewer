@@ -98,6 +98,31 @@ fn user_without_password_hash_is_refused() {
 }
 
 #[test]
+fn damaged_password_hashes_are_refused() {
+    let damaged_hashes = [
+        // Cut short while pasting: the hash output is gone.
+        "$argon2id$v=19$m=19456,t=2,p=1$bm90LWEtcmVhbC1zYWx0",
+        // Starts like a hash and stops.
+        "$argon2id$",
+        // A weaker variant of argon2.
+        "$argon2i$v=19$m=19456,t=2,p=1$bm90LWEtcmVhbC1zYWx0$bm90LWEtcmVhbC1oYXNo",
+        // A cost setting that is not a number.
+        "$argon2id$v=19$m=lots,t=2,p=1$bm90LWEtcmVhbC1zYWx0$bm90LWEtcmVhbC1oYXNo",
+    ];
+    for damaged_hash in damaged_hashes {
+        let message = refusal_message(&good_config_with(PASSWORD_HASH, damaged_hash));
+        assert!(
+            message.contains("`password_hash` must be an argon2id hash"),
+            "{damaged_hash} gave: {message}"
+        );
+        assert!(
+            !message.contains("bm90LWEtcmVhbC1zYWx0"),
+            "the message quotes part of the hash: {message}"
+        );
+    }
+}
+
+#[test]
 fn plain_password_in_place_of_a_hash_is_refused() {
     let config_text = good_config_with(PASSWORD_HASH, "correct horse battery staple");
     let message = refusal_message(&config_text);
