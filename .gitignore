@@ -1,0 +1,13 @@
+# Secrets and host-specific settings. Only the *.example.* twins are committed.
+/config/app.toml
+/config/go2rtc.yaml
+/.env
+
+# Build output
+/backend/target/
+/frontend/elm-stuff/
+/frontend/dist/
+
+# Caddy certificates and state, if ever kept in the repo folder
+/caddy/data/
+/caddy/config/

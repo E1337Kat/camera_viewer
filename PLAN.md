@@ -1,0 +1,226 @@
+# Private Webcam — Implementation Plan
+
+View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
+
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0 is done; next is step 1.1. Tick a step's box when its "Done when" checks have passed.
+
+## 1. How to use this plan (for Claude)
+
+- Work on **one step per session** (for example `2.3`) unless the user says otherwise. Steps are in dependency order.
+- Before coding, read `CLAUDE.md` (invariants) and the step. Read §2–§4 only as far as the step cites them.
+- A step is finished only when every "Done when" check has been run and has passed. Report the evidence, then tick the box here.
+- Build only what the step asks for. Ideas for later go in §7, not into the code.
+- **Keep the code human-readable.** The user reviews every step's diff. Follow the readability rules in `CLAUDE.md`, and end each step's report with a short walkthrough: which files changed and what each new function is for.
+- **Verify, don't recall.** The versions in §3 were checked on 2026-12-30 and several are newer than model training data (Elm 0.19.2–0.19.4, axum 0.8, argon2 0.6, totp-rs 6, rand 0.10, tower-http 0.7, tokio-tungstenite 0.30, go2rtc 1.10+ player rewrite). Read the docs for the pinned version before using an API from memory. When a step confirms or corrects a fact, update §3.
+- Lines starting with **USER:** are things only the user can do (camera app, router, phone, choosing passwords). Ask; do not work around them.
+- If a step is wrong or blocked, stop and say so, then fix the plan. Do not silently substitute a different design.
+
+## 2. Architecture
+
+```
+browser ──TLS──▶ caddy ──HTTP──▶ app (Rust) ──WebSocket──▶ go2rtc ──RTSP/TCP──▶ cameras (LAN)
+                 only published     login + 2FA, sessions,     media relay,
+                 port               static Elm UI,             no published ports
+                                    authenticated WS proxy
+```
+
+Three containers on one private Docker Compose network. Only Caddy publishes a host port.
+
+| Decision | Choice | Reason |
+|---|---|---|
+| Media relay | go2rtc, pinned `1.11.0` | Mature RTSP client and MP4 muxer. We write no media code. |
+| Browser transport | MSE: fragmented MP4 over a WebSocket | One TCP connection inside TLS, easy to put behind our auth. About 1 s latency. WebRTC would need an extra exposed UDP port and would bypass the proxy. |
+| Backend | Rust, axum 0.8 on tokio | Small and efficient. It does four things: login, sessions, static files, authenticated WebSocket proxy. |
+| Frontend | Elm 0.19.4, one `Browser.element` | Two screens (login, viewer). The video player is a custom element wrapping go2rtc's `video-rtc.js`; Elm sets its `src`. |
+| Second factor | TOTP (authenticator app), **required for every user** | Works with any authenticator app and needs no extra service. There is no switch to turn it off. |
+| Users | Listed in the config file, created with an `add-user` command | An instance has a handful of users. No database, no sign-up page, no admin UI. |
+| Access modes | **public** (Let's Encrypt certificate on the DDNS name) or **private** (LAN or VPN address, Caddy's own certificate) | Private mode is the LAN test stage and also the VPN-only deployment. Login and 2FA apply in both. |
+| TLS in public mode | Caddy 2.11 with Let's Encrypt (TLS-ALPN-01) | Automatic issue and renewal. Needs WAN port 443 forwarded to it; see §8. |
+| Secrets | Two gitignored files in `config/` with committed `*.example.*` twins | Avoids `.env` mangling the `$` in password hashes. |
+| Sessions | Opaque random token in a cookie, stored in memory | Simple. A restart means logging in again, which is acceptable. |
+
+**What "encrypted with those credentials" means here.** Every byte of video that leaves the server travels inside TLS, and the stream endpoint opens only for a logged-in session. The password is not used as the cipher key: a password-derived key would be static, have no forward secrecy, and need hand-written crypto in the browser. TLS plus a session gives the stated goal (nobody without the credentials can view a stream) with standard parts.
+
+**Known limit.** The camera-to-server hop is plain RTSP on the home LAN; Tapo offers nothing else. It is protected only by Wi-Fi encryption.
+
+**Not in the MVP:** audio, recording, grid view, a user-management UI, passkeys, WebRTC, fallback for browsers without MSE (iOS older than 17.1).
+
+## 3. Verified facts (2026-12-30)
+
+Cameras
+- Tapo C113: mains powered, 2.4 GHz Wi-Fi only, H.264 only, 2304×1296 at 15–30 fps, microphone and speaker. ([specs](https://www.tapo.com/en/product/tapo-c113-security-camera/specs))
+- The C113 is in the applies-to list of TP-Link's RTSP guide. URLs are `rtsp://USER:PASS@IP:554/stream1` (high quality) and `/stream2` (standard quality). ONVIF is on port 2020. ([FAQ 2680](https://www.tp-link.com/us/support/faq/2680/))
+- RTSP needs a **Camera Account** made in the Tapo app: camera Live View → Device Settings → Advanced Settings → Camera Account. Username and password are each 6–32 characters and separate from the Tapo login.
+- Only two of {Tapo Care cloud, microSD recording, RTSP/ONVIF} work at once. With all three on, RTSP is switched off automatically. ([FAQ 4465](https://www.tp-link.com/us/support/faq/4465/))
+
+go2rtc (checked against the repo at tag `v1.11.0`, released 2026-12-16)
+- Docker image `alexxit/go2rtc:1.11.0`. The `-slim` tag has no FFmpeg.
+- Player WebSocket: `/api/ws?src=<stream>`. The client sends `{"type":"mse","value":"<codec list>"}`; the server answers with a `video/mp4; codecs=…` text message, then binary MP4 fragments.
+- `www/video-rtc.js` exports `class VideoRTC extends HTMLElement` and registers nothing itself. Defaults: `mode = 'webrtc,mse,hls,mjpeg'`, `media = 'video,audio'`. A `src` that starts with `/` becomes `ws(s)://<page origin><src>`. It reconnects at most every 15 s, and closes the socket 5 s after the tab is hidden or the element is removed. It uses `ManagedMediaSource` when present (Safari 17+), otherwise `MediaSource`. The MSE player was rewritten in 1.10.0, so read the vendored file rather than older examples.
+- Config: `api.listen`, `api.allow_paths` (path allow-list), `app.modules` (module allow-list), `${ENV_VAR}` substitution, `#media=video` on an RTSP source to drop audio, and a test source `ffmpeg:virtual?video#video=h264`.
+- The go2rtc API is dangerous if exposed: its README says API access can lead to full server access through `exec`/`echo` sources. Hence invariant 2 in `CLAUDE.md`.
+- PCMA camera audio is repackaged to FLAC for MSE automatically; no transcoding config is needed (relevant to §7 only).
+
+TLS
+- Let's Encrypt validates HTTP-01 on port 80 only and TLS-ALPN-01 on port 443 only. ([challenge types](https://letsencrypt.org/docs/challenge-types/))
+- Caddy 2.11.9 enables both challenges by default and accepts those ports being forwarded to other internal ports. `tls { issuer acme { disable_http_challenge } }` leaves TLS-ALPN only. ([automatic HTTPS](https://caddyserver.com/docs/automatic-https), [tls directive](https://caddyserver.com/docs/caddyfile/directives/tls))
+- DNS-01 is not an option: the DDNS provider in use documents no way to set TXT records for its hostnames.
+
+Two-factor
+- `totp-rs` 6.0.0. Its RFC 6238 default is a 30-second step with a skew of one step; feature `otpauth` builds the `otpauth://` URL and `gen_secret` generates secrets. The 6.x API (a `Builder` and a `Totp` type) differs from older examples.
+- `qrcode` 0.15.0 can draw a QR code as terminal text. `rpassword` 8.0.0 reads a password without echo.
+- Enrolment URL format: `otpauth://totp/<Issuer>:<account>?secret=<base32>&issuer=<Issuer>`, with the issuer given in both places. ([Key URI format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format))
+- The server clock is NTP-synchronised, which TOTP depends on.
+
+Toolchain versions
+- Rust stable 1.101.0. Crates: axum 0.8.9 (feature `ws`, MSRV 1.80), tokio 1.55, tokio-tungstenite 0.30.0, argon2 0.6.0, tower-http 0.7.1, toml 1.2, rand 0.10.
+- Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
+
+Deployment host
+- Linux on x86_64 with Docker and Docker Compose. `ffprobe` is available for the camera checks in step 1.2. Facts that identify this one server (its addresses, its operating system release, what else runs on it) are kept out of this file; the address Caddy listens on is `BIND_ADDR` in `.env`.
+- Installed in step 0.2: Rust 1.101.0 with clippy and rustfmt (rustup, in `~/.cargo/bin`), Elm 0.19.4 (`~/.local/bin/elm`, checksum matched the GitHub release).
+- Host port 80 is not available to this project, so HTTP-01 is not used.
+
+**Not yet verified — check at the step named**
+- RTSP really is offered by this C113 firmware; the audio codec; stream2 resolution → step 1.2.
+- The smallest `app.modules` list that still serves MSE → step 1.1.
+- go2rtc connects to a camera only while someone is watching (inferred: preloading is opt-in) → step 1.2.
+- Caddy sees real client addresses through Docker's port publishing, which the per-address login throttle depends on → step 3.2.
+- Playback on the user's phone → step 4.3.
+- Caddy gets a certificate when only WAN 443 is forwarded (inferred from the docs) → step 5.1.
+- How to trust Caddy's private certificate on a phone, and whether the phone's browser allows the video WebSocket without it → step 5.3.
+- Current ZeroTier setup steps → step 5.3.
+
+## 4. Repository layout (target)
+
+```
+PLAN.md  CLAUDE.md  README.md  compose.yaml  Dockerfile  .env.example
+caddy/     private.Caddyfile  public.Caddyfile
+config/    app.example.toml  go2rtc.example.yaml      (real app.toml, go2rtc.yaml are gitignored)
+backend/   Cargo.toml  src/{main,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
+frontend/  elm.json  src/Main.elm  static/{index.html,main.js,cam-player.js,video-rtc.js,style.css}
+```
+
+`.env` (gitignored) selects the access mode: `MODE` (`private` or `public`), `PRIVATE_HOST`, `PUBLIC_HOST`, `BIND_ADDR`, `ACME_EMAIL`.
+
+`config/app.toml` holds: `public_origin`, `listen`, `go2rtc_url`, `session_ttl_hours` (default 168, one week; decided by the user), `[[users]]` (name, argon2 hash, TOTP secret), `[[cameras]]` (id, label). Camera ids must match the stream names in `config/go2rtc.yaml`, which holds the RTSP URLs.
+
+HTTP surface of the app, complete:
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /healthz` | none | Liveness. Returns `ok` and nothing else. |
+| `POST /api/login` | none, throttled | JSON `{username, password, code}` → 204 and cookie, or 401, or 429. |
+| `POST /api/logout` | session | Ends the session and its open streams. |
+| `GET /api/session` | session | `{username, cameras: [{id, label}]}` or 401. Elm calls this on load. |
+| `GET /api/stream/{id}` | session | WebSocket, proxied to go2rtc. |
+| `GET /*` | none | Static UI files. The UI shell is public; it contains no secrets. |
+
+## 5. MVP
+
+### M0 — Scaffold
+
+- [x] **0.1 Repo skeleton and secret hygiene.**
+  Do: `.gitignore` (`config/app.toml`, `config/go2rtc.yaml`, `.env`, `target/`, `elm-stuff/`, `frontend/dist/`, Caddy data), the two example config files, `.env.example` with the variables in §4, a short `README.md`.
+  Done when: `git check-ignore -v config/app.toml config/go2rtc.yaml .env` prints a matching rule for all three, the same command prints nothing for the three example files, and `git status --short` lists only intended files.
+- [x] **0.2 Toolchains.** USER: approve the installs first.
+  Do: rustup with stable Rust (user-level, no sudo); the Elm 0.19.4 binary into `~/.local/bin`; confirm `docker compose version` works.
+  Done when: `cargo --version`, `elm --version`, and `docker compose version` all print.
+
+### M1 — Media relay
+
+- [ ] **1.1 go2rtc with test streams.** Needs 0.1.
+  Do: `compose.yaml` with a `go2rtc` service (`alexxit/go2rtc:1.11.0`, config mounted read-only, **no `ports:`**, `restart: unless-stopped`). In `config/go2rtc.yaml` define `cam1` and `cam2` as `ffmpeg:virtual` test sources that look different. Restrict `api.allow_paths` to `/api/ws`, `/api/streams`, `/api/frame.jpeg`, and set `app.modules` to the smallest list that works.
+  Done when: from inside the Compose network, `/api/streams` lists both streams and `/api/frame.jpeg?src=cam1` returns a JPEG; a path outside the allow-list (try `/api/config`) is refused; `docker compose ps` shows no published ports; `ss -tln` on the host shows nothing on 1984, 8554 or 8555.
+- [ ] **1.2 Real cameras.** Needs 1.1. Not a blocker: every later step works on the test streams, so do this whenever the cameras are ready.
+  USER: for each camera, create the Camera Account (§3), avoid password characters that need URL-encoding, give the camera a DHCP reservation, and keep at most one of Tapo Care and microSD recording switched on.
+  Do: run `ffprobe -rtsp_transport tcp` against `stream1` and `stream2` on each camera and record codec, resolution, frame rate and audio codec in §3. Put `rtsp://…/stream1#media=video` in `config/go2rtc.yaml`.
+  Done when: `frame.jpeg` for each camera is a real picture; with no viewer attached, go2rtc holds no connection to the cameras (check its log or `/api/streams`).
+
+### M2 — Backend (`backend/`)
+
+Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. Handler tests call the router in-process; they need no network.
+
+- [ ] **2.1 Skeleton and config.** Needs 0.2.
+  Do: axum app, `config.rs` that loads and validates `app.toml` (path from an argument or `APP_CONFIG`), `GET /healthz`, `tracing` logs, graceful shutdown on SIGTERM. Refuse to start on an invalid config, with a message that names the field. A user without a password hash or without a TOTP secret is an invalid config.
+  Done when: tests cover a good config and three bad ones (one being a user with no TOTP secret); `cargo run` serves `/healthz`.
+- [ ] **2.2 Password hashing.** Needs 2.1.
+  Do: `password.rs` with two functions, hash and verify, using argon2id with the crate defaults. Verification runs on `spawn_blocking`. Verify against a dummy hash when the username is unknown so timing does not reveal valid names.
+  Done when: tests cover the right password, a wrong one, and an unknown user.
+- [ ] **2.3 TOTP and the `add-user` command.** Needs 2.2.
+  Do: `totp.rs` with generate-secret, build-enrolment-URL, and verify. Parameters: SHA-1, 6 digits, 30-second step, one step of skew either way (what every authenticator app supports). Verify also takes the user's last accepted time step and rejects that step or any earlier one, so a code cannot be replayed. `cli.rs` with `add-user`: prompt for a username and a no-echo password (reject fewer than 12 characters), generate a secret, then print the `[[users]]` block to paste into `app.toml`, the enrolment URL, and a QR code drawn in the terminal.
+  Done when: tests pass the RFC 6238 SHA-1 test vectors, accept the adjacent steps, reject two steps away, and reject a replayed code. USER: scan the QR with an authenticator app and confirm that the app's code matches a code printed by a throwaway check.
+- [ ] **2.4 Sessions and auth routes.** Needs 2.3.
+  Do: `session.rs` with a 32-byte random token, an in-memory store keyed by the token's SHA-256, and absolute expiry from `session_ttl_hours`. Cookie `__Host-session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Routes `login`, `logout`, `session`. Login takes username, password and code in one request, checks both factors every time without stopping at the first failure, and answers every kind of failure with the same 401. A session extractor that returns 401. Reject any POST whose `Origin` header is missing or differs from `public_origin`. Send `Cache-Control: no-store` on `/api/*`.
+  Done when: tests cover login → session → logout → 401; right password with wrong code → 401; right code with wrong password → 401; the two 401 bodies are identical; the exact cookie attributes; an expired session; a wrong `Origin`.
+- [ ] **2.5 Login throttle.** Needs 2.4.
+  Do: `throttle.rs` counting failed logins in two ways: 5 per client address in 15 minutes, and 5 per username in 15 minutes. Either limit gives 429 with `Retry-After`. Take the address from the `X-Forwarded-For` entry that Caddy sets. Keep counts in memory and prune old entries. Put a comment on the per-username limit explaining the trade: it caps guessing of the 6-digit code even from many addresses, at the cost that someone who knows a username can block new logins for that user (open sessions keep working).
+  Done when: tests show the 6th failure from one address gets 429, the 6th failure for one username from six different addresses gets 429, one address's count does not affect another's, and the window expires.
+- [ ] **2.6 Stream proxy.** Needs 2.4 and 1.1.
+  Do: `stream.rs`: `GET /api/stream/{id}` upgrades only with a valid session, a matching `Origin`, and an `id` found in the configured cameras. The app builds the upstream URL `…/api/ws?src=<id>` itself. Upstream → client: forward frames unchanged. Client → upstream: forward only text frames whose JSON `type` is `mse`; drop everything else. Close both sides when either closes, and within a few seconds of the session's logout or expiry.
+  Done when: tests with an in-process fake upstream cover no cookie → 401, unknown id → 404, wrong `Origin` → 403, frame pass-through, filtering of a `webrtc/offer` message, and close on logout. An ignored-by-default end-to-end test (`cargo test -- --ignored`, target from `E2E_*` variables) logs in, opens `cam1`, and receives the MP4 header message followed by binary frames from the real go2rtc.
+- [ ] **2.7 Static files and security headers.** Needs 2.1.
+  Do: serve the UI directory; add `Content-Security-Policy` (`default-src 'self'`, `connect-src 'self'` plus the `wss://` form of `public_origin`, `media-src 'self' blob:`, `frame-ancestors 'none'`, no inline script), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+  Done when: a test asserts the headers on `/` and on an API route; a placeholder `index.html` is served.
+
+### M3 — Local HTTPS stack (private mode)
+
+- [ ] **3.1 Image and Compose service.** Needs M2.
+  Do: a multi-stage `Dockerfile` (Elm build, Rust release build, slim runtime running as a non-root user); an `app` service in `compose.yaml` with `config/app.toml` mounted read-only, no `ports:`, and `depends_on: go2rtc`. A `compose.dev.yaml` that bind-mounts `frontend/dist` so UI edits need no image rebuild. `docker compose run --rm app add-user` must work, since that is how users are created on a deployed instance.
+  Done when: `docker compose up -d --build` leaves both services healthy, `/healthz` answers from inside the network, and `add-user` runs in the container.
+- [ ] **3.2 Caddy in private mode.** Needs 3.1.
+  Do: a `caddy` service, the only one with `ports:`, published as `${BIND_ADDR}:8443:8443` and loading `caddy/${MODE}.Caddyfile`. `caddy/private.Caddyfile` serves `https://{$PRIVATE_HOST}:8443` with `tls internal`, an HSTS header, and `reverse_proxy app:8080`. Persist Caddy's data volume. For this step set `PRIVATE_HOST` and `BIND_ADDR` to the LAN address.
+  USER: if `ufw` is active, allow 8443/tcp.
+  Done when: `curl -k https://$PRIVATE_HOST:8443/healthz` works from the host; the end-to-end test from 2.6 passes through Caddy; the app log shows the caller's real LAN address rather than a Docker bridge address (if not, run Caddy with host networking and note it in §3); Caddy's is the only new listening port on the host, and only on `BIND_ADDR`.
+
+### M4 — Elm frontend (`frontend/`)
+
+- [ ] **4.1 Skeleton and login.** Needs 3.2.
+  Do: `elm.json`, `Main.elm` as `Browser.element`, started from `static/main.js` (no inline script). Model states: `Checking`, `LoggedOut` (form, error text), `LoggedIn` (username, cameras, selected). On load call `/api/session`. The login form has username, password and a 6-digit code field (`inputmode="numeric"`, `autocomplete="one-time-code"`), posts JSON, and shows distinct messages for 401 and 429. A build script runs `elm make --optimize` into `frontend/dist` and copies `static/`.
+  Done when: the build has no errors; in a browser at the private URL, a wrong password or wrong code shows the same error, correct details show a placeholder viewer, and a reload stays logged in.
+- [ ] **4.2 Player and camera switcher.** Needs 4.1.
+  Do: vendor `video-rtc.js` from go2rtc tag `v1.11.0` unmodified, with a comment naming the tag. `cam-player.js` defines `<cam-player>` extending `VideoRTC` with `mode = 'mse'` and `media = 'video'`. Elm renders it keyed by camera id with `src` set to `/api/stream/<id>`, one button per camera, and a logout button.
+  Done when: in a browser both test streams play, switching swaps the picture within a couple of seconds, and after logout the stream stops and the socket is closed (check the app log).
+- [ ] **4.3 States and layout.** Needs 4.2.
+  Do: have `<cam-player>` emit a `status` event (connecting, playing, lost) and show it in Elm; when `/api/session` returns 401, go back to the login screen; make the layout usable on a phone, with the video filling the width. Keep the CSS in one small file with no framework.
+  Done when: stopping the go2rtc container shows "lost" and the picture recovers on restart; the page works on the user's phone over LAN (USER check); the CSP reports no violations in the browser console.
+
+### M5 — Remote access
+
+Public exposure is 5.1 then 5.2. A VPN-only instance skips 5.1 and does 5.3, then the 5.2 checks that still apply. Both can be set up; `MODE` in `.env` picks which one runs.
+
+- [ ] **5.1 Public certificate.** Needs M4 and 1.2.
+  USER: forward WAN TCP 443 to <server LAN address>:8443 on the router (or pick the alternative in §8).
+  Do: `caddy/public.Caddyfile` serving `{$PUBLIC_HOST}` with `disable_http_challenge`; in public mode publish `8443:443`; set `public_origin` to match. Use the Let's Encrypt **staging** CA first; switch to production once staging issues a certificate.
+  Done when: `curl https://$PUBLIC_HOST/healthz` succeeds with a trusted certificate and no `-k`.
+- [ ] **5.2 Outside check and runbook.** Needs 5.1 or 5.3.
+  Do, from outside the LAN (phone on mobile data): confirm that login with a code works and both cameras play; a correct password with a wrong code is refused; `/api/session` and `/api/stream/cam1` without a cookie give 401; ports 1984, 8554 and 8555 on the public host are closed; six bad logins give 429. Write the runbook in `README.md`: first-time setup, adding a user and scanning their QR code, replacing a lost phone (re-run `add-user`), rotating a password, switching between public and private mode, updating pinned versions (go2rtc image and vendored `video-rtc.js` move together), reading logs.
+  Done when: every check above is recorded as passed, and a new reader could deploy from the README alone.
+- [ ] **5.3 VPN-only mode.** Needs M4. Does not need 5.1.
+  Do: write a "Using it over a VPN" section in `README.md`. App side: `MODE=private`, with `PRIVATE_HOST` and `BIND_ADDR` set to the server's VPN address, so Caddy listens on the VPN interface only and the router forwards nothing. Certificate: how to install Caddy's root certificate on a phone and a laptop so the browser trusts the site, and what happens without it. ZeroTier checklist, written from the current ZeroTier docs and tried on the user's devices: join the network, authorise each member, confirm a direct or relayed path, the firewall port it needs, and the usual reasons a peer stays unreachable. Keep the section VPN-neutral where it can be; the app only needs an address to bind to.
+  USER: join a phone to the VPN and try it on mobile data.
+  Done when: from a device on the VPN and off the home Wi-Fi, login and both cameras work at the VPN address; with the VPN switched off the address is unreachable; `ss -tln` shows Caddy listening only on the VPN address.
+
+## 6. Definition of MVP done
+
+A user with a password and an authenticator app can log in from a phone outside the house, watch either camera, and switch between them. A visitor without both factors can reach the login page and nothing else. The instance runs either publicly or VPN-only from documented instructions. No secret is in git, and the user has been able to read and follow every step's diff.
+
+## 7. Future milestones
+
+Roughly in order of value. Each is independent of the others unless noted.
+
+1. **Quality switch.** Add `stream2` per camera as a low-bandwidth option; default to it on small screens. Home upload speed is the likely bottleneck for 2K video.
+2. **Audio toggle.** Remove `#media=video`, request audio in the player, start muted. Check Safari, which lacks Opus in MSE.
+3. **Both cameras at once.** A two-up view, using `stream2` for the tiles.
+4. **Login visibility and passkeys.** A log line and optional notification for each new login and each lockout; a "remember this device" option; passkeys (WebAuthn) as a phishing-resistant alternative to typed codes.
+5. **Wider device support.** A proxied HLS or MJPEG fallback for browsers without MSE; snapshot poster frames from `frame.jpeg` while connecting.
+6. **Permissions.** Persistent sessions and per-user camera access.
+7. **Recording.** Motion clips or continuous recording to disk with retention. This is a large step; consider adopting Frigate instead of building it.
+8. **Operations.** CI that runs `cargo test`, `clippy` and `elm make`; a routine for bumping pinned versions; putting the cameras on a network segment with no internet access.
+
+Decided against unless needs change: WebRTC (extra exposed UDP port for about half a second less latency), password-derived stream encryption (§2), and SMS or email codes (they need an outside service).
+
+## 8. Open decisions for the user
+
+1. **WAN port (public mode).** Let's Encrypt can only validate on WAN port 443 or 80. Recommended: forward WAN 443 → server 8443, giving the URL `https://<PUBLIC_HOST>/`. Alternative if 443 is not available: forward WAN 80 → Caddy's HTTP port for validation only, and serve the site on any other WAN port. A self-signed certificate on an arbitrary port is possible but trains you to click through browser warnings, so it is not recommended.
+2. **Public, VPN-only, or both.** The plan builds both modes. Which one this instance runs day to day can wait until 5.3 shows whether the VPN is reliable on your devices.

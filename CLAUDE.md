@@ -1,0 +1,40 @@
+# Private Webcam
+
+A small web app that lets logged-in users watch two Tapo C113 cameras from outside the house. Rust (axum) backend, Elm frontend, go2rtc as the media relay, Caddy for TLS, all in Docker Compose. The cameras are inside a home, so a leak is a serious privacy failure. Each instance has a handful of users (here: two), and the project may be shared for others to self-host.
+
+## Working from the plan
+
+`PLAN.md` is the source of truth. Its §1 says how to use it: one step per session, finish only when the step's "Done when" checks pass, tick the box, build nothing extra.
+
+## Security invariants
+
+Do not weaken any of these without the user's explicit approval. If a task seems to require it, stop and ask.
+
+1. Only Caddy publishes a host port. go2rtc and the app never get a `ports:` entry.
+2. The app never forwards a client-supplied path or stream name to go2rtc. It builds the upstream URL itself from a camera id that is in the configured list. go2rtc's API can run commands on the server.
+3. Every route except `/healthz`, `POST /api/login`, and the static UI files requires a valid session. Stream sockets close when their session ends.
+4. Login always needs both the password and a TOTP code. No config option, flag or code path skips the second factor, and the app refuses to start if any user lacks a TOTP secret.
+5. Session cookies are `Secure; HttpOnly; SameSite=Strict`. There is no option to turn `Secure` off; test over HTTPS or in-process.
+6. Passwords are stored only as argon2id hashes. Nothing logs a password, a one-time code, a TOTP secret, a session token, or an RTSP URL.
+7. No secret in git: `config/app.toml`, `config/go2rtc.yaml` and `.env` are gitignored. The public hostname and VPN address also stay out of committed files; they come from `.env`.
+
+## Conventions
+
+- Verify, don't recall: several pinned versions are newer than model training data (`PLAN.md` §3). Read the docs for the pinned version before using an API from memory.
+- Well engineered, not over-engineered: no new dependency, service, config option or abstraction unless the current step needs it.
+- Human-readable code. The user reads and reviews all of it, so write for a person, not for brevity:
+  - One job per module and per function. Split a function that needs a comment to mark its sections.
+  - Plain functions and concrete types first. Add a trait, generic or macro only when a second real use exists.
+  - Names say what a thing is (`failed_logins_by_address`, not `map2`). No single-letter names outside tiny closures.
+  - Comments explain why, above all for security decisions; they do not restate the code.
+  - Prefer the obvious version over the clever one, even when it is a few lines longer.
+  - A source file growing past about 300 lines is a sign it holds two jobs.
+- Tests accompany backend logic. Handler tests run in-process and need no network.
+- Do not edit the vendored `frontend/static/video-rtc.js`; it moves together with the go2rtc image tag.
+
+## Commands
+
+- Toolchains: `cargo`/`rustc` live in `~/.cargo/bin`, `elm` in `~/.local/bin`. If `cargo` is not found in a tool shell, call `~/.cargo/bin/cargo` or prefix the command with `PATH="$HOME/.cargo/bin:$PATH"`.
+- Check that secret files are ignored: `git check-ignore -v config/app.toml config/go2rtc.yaml .env`
+
+More to be added as steps land (build, test, run the stack, view logs).

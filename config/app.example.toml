@@ -1,0 +1,32 @@
+# Copy to config/app.toml (gitignored) and fill in. Never commit the real file:
+# it holds password hashes and two-factor secrets.
+
+# The exact origin users type into the browser: scheme, host, and the port if it is not 443.
+# Private mode example: "https://192.168.0.10:8443"
+public_origin = "https://cameras.example.net"
+
+# Address the app listens on inside its container. Only Caddy connects to it.
+listen = "0.0.0.0:8080"
+
+# Where the app reaches go2rtc on the private Compose network.
+go2rtc_url = "ws://go2rtc:1984"
+
+# How long a login lasts before the user must sign in again. 168 hours is one week.
+session_ttl_hours = 168
+
+# One block per person. Do not write these by hand; generate a block with
+#   docker compose run --rm app add-user
+# and paste it here. Every user must have both a password hash and a TOTP secret.
+[[users]]
+name = "alice"
+password_hash = "REPLACE-WITH-ARGON2ID-HASH-FROM-ADD-USER"
+totp_secret = "REPLACE-WITH-SECRET-FROM-ADD-USER"
+
+# One block per camera. `id` must match a stream name in config/go2rtc.yaml.
+[[cameras]]
+id = "cam1"
+label = "Camera 1"
+
+[[cameras]]
+id = "cam2"
+label = "Camera 2"

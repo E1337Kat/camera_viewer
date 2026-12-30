@@ -1,0 +1,19 @@
+# Copy to config/go2rtc.yaml (gitignored) and fill in. Never commit the real file:
+# the RTSP URLs contain the camera account password.
+#
+# go2rtc must never be reachable from outside the Compose network. Its API can
+# run commands on the server, so it gets no published port and a short allow-list.
+
+api:
+  listen: ":1984"
+  allow_paths: [/api/ws, /api/streams, /api/frame.jpeg]
+
+streams:
+  # Real cameras. USER and PASSWORD are the Camera Account made in the Tapo app
+  # (not the Tapo login). "#media=video" drops the audio track.
+  cam1: rtsp://CAMERA_USER:CAMERA_PASSWORD@192.168.0.11:554/stream1#media=video
+  cam2: rtsp://CAMERA_USER:CAMERA_PASSWORD@192.168.0.12:554/stream1#media=video
+
+  # Test pictures, for development without cameras. Use these instead of the lines above.
+  # cam1: ffmpeg:virtual?video#video=h264
+  # cam2: ffmpeg:virtual?video=testsrc2#video=h264
