@@ -104,6 +104,8 @@ Toolchain versions
 - An open stream asks every 2 seconds whether its session is still live, which is how logout and expiry close it. Measured against the real go2rtc with both cameras open: SIGTERM stopped the app in 0.01 s with exit code 0 (an upgraded WebSocket does not hold up axum's graceful shutdown), both streams closed, and go2rtc's connections to the cameras went from 2 back to 0.
 - The go2rtc container has no host port, but on Linux its address on the Compose network is reachable from the host. That is how the end-to-end test (`backend/tests/e2e.rs`) reaches it; the test runs the app in-process, so it does not go through Caddy.
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
+- Release notes read in step 4.1: 0.19.2 and 0.19.3 both state "no language changes" (faster builds, compiler infrastructure). 0.19.4 is published as **0.19.4-beta**, marked pre-release, with 0.19.3 still marked "Latest"; its notes list better record type inference and error messages and faster builds, and say it "should work just like any other 0.19.x release". None of the three mentions a change to `elm.json`, the `elm make` flags, or the generated JavaScript.
+- Resolved by `elm init` and `elm install` under 0.19.4, pinned in `frontend/elm.json`: elm/browser 1.0.2, elm/core 1.0.5, elm/html 1.0.1, elm/http 2.0.0, elm/json 1.1.4 (indirect: elm/bytes 1.0.8, elm/file 1.0.5, elm/time 1.0.0, elm/url 1.0.0, elm/virtual-dom 1.0.6). `elm make` downloads them from `package.elm-lang.org` into `~/.elm` on the first build, so the image build in step 3.1 needs network access in its Elm stage. The optimised `elm.js` is about 150 kB before compression.
 
 Deployment host
 - Linux on x86_64 with Docker and Docker Compose. `ffprobe` is available for the camera checks in step 1.2. Facts that identify this one server (its addresses, its operating system release, what else runs on it) are kept out of this file; the address Caddy listens on is `BIND_ADDR` in `.env`.
@@ -125,6 +127,8 @@ config/    app.example.toml  go2rtc.example.yaml      (real app.toml, go2rtc.yam
 backend/   Cargo.toml  Cargo.lock  src/{main,lib,auth,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
 frontend/  elm.json  build.sh  src/{Main,Api}.elm  static/{index.html,main.js,cam-player.js,video-rtc.js,style.css}
 ```
+
+`frontend/build.sh` compiles the Elm app to `frontend/dist/elm.js` and copies `static/` next to it; `frontend/dist` is the directory the app serves. `Main.elm` holds the screens and their state, `Api.elm` the requests to the backend.
 
 `main.rs` only starts the server. Everything else is in the library (`lib.rs` lists the modules) so that the tests in `backend/tests/` can call it in-process. `web.rs` holds the router, the shared state and the rules for every request (the `Origin` check, `no-store`); `auth.rs` holds login, logout, the session route, the cookie and the logged-in check. Handler tests share `tests/common/mod.rs`; the stream tests also use the stand-in go2rtc in `tests/common/fake_go2rtc.rs`.
 

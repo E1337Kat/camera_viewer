@@ -1,0 +1,40 @@
+/* The whole UI's styling. No framework; plan step 4.3 adds the phone layout. */
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  line-height: 1.4;
+}
+
+main {
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+h1 {
+  font-size: 1.5rem;
+}
+
+.login label {
+  display: block;
+  margin-top: 1rem;
+}
+
+/* 1rem text keeps iOS Safari from zooming in when a field gets focus. */
+.login input,
+.login button {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5rem;
+  font: inherit;
+  font-size: 1rem;
+}
+
+.login button {
+  margin-top: 1.5rem;
+}
+
+.error {
+  color: #b00020;
+}
