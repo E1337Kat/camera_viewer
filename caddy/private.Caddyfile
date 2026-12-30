@@ -1,0 +1,28 @@
+# Private mode (MODE=private in .env): the site on a LAN or VPN address, with a
+# certificate from Caddy's own certificate authority.
+{
+	# Only TCP is published, so do not offer browsers HTTP/3, which needs UDP.
+	servers {
+		protocols h1 h2
+	}
+
+	# There is no system or browser in this container to install Caddy's root
+	# certificate into. Each device that uses the site has to trust it instead.
+	skip_install_trust
+
+	# Browsers name no server when the address is a bare IP. Caddy would then
+	# look for a certificate for this container's own address and find none.
+	default_sni {$PRIVATE_HOST}
+}
+
+https://{$PRIVATE_HOST}:8443 {
+	tls internal
+
+	# Browsers that have been here once refuse plain HTTP for this name from
+	# then on, for a year. They ignore this when the address is a bare IP.
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Caddy sets X-Forwarded-For to the caller's address and ignores any value
+	# the caller sent.
+	reverse_proxy app:8080
+}

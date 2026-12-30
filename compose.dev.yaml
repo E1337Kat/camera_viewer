@@ -1,0 +1,15 @@
+# For working on the UI: the app serves frontend/dist from this folder instead of
+# the copy inside the image, so a UI change needs no image rebuild. Start with
+#   ./frontend/build.sh
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d
+# then run build.sh again after each edit and reload the page.
+
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ./frontend/dist
+        target: /app/ui
+        read_only: true
+        bind:
+          create_host_path: false

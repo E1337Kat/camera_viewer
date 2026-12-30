@@ -1,7 +1,54 @@
 # All services share Compose's default private network and reach each other by
-# service name. Only Caddy (added in plan step 3.2) may publish a host port.
+# service name. Only Caddy may publish a host port.
 
 services:
+  # HTTPS for the browser, and the only way in from outside this network.
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      # Compose refuses to start when BIND_ADDR is not set. Without that check
+      # an empty value would publish the port on every address of the host.
+      - "${BIND_ADDR:?set BIND_ADDR in .env}:8443:8443"
+    environment:
+      PRIVATE_HOST: ${PRIVATE_HOST:?set PRIVATE_HOST in .env}
+    volumes:
+      - type: bind
+        source: ./caddy/${MODE:?set MODE in .env}.Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      # Holds Caddy's own certificate authority. Losing it would mean trusting
+      # a new root certificate on every device.
+      - caddy-data:/data
+
+  # Login, sessions and the video proxy. No `ports:` entry: browsers reach it
+  # through Caddy, which adds the TLS that the session cookie depends on.
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - go2rtc
+    volumes:
+      # Read-only: the app never changes its config. A missing file is an error
+      # here; Docker would otherwise create a folder with that name.
+      - type: bind
+        source: ./config/app.toml
+        target: /config/app.toml
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      start_interval: 1s
+
   # Media relay: reads the cameras and repackages the video for browsers.
   #
   # No `ports:` entry, ever. go2rtc's API has no login and can be used to run
@@ -13,3 +60,14 @@ services:
       # Read-only: the file holds camera passwords, and go2rtc's API would
       # otherwise be able to rewrite its own config.
       - ./config/go2rtc.yaml:/config/go2rtc.yaml:ro
+    healthcheck:
+      # The answer lists the camera URLs with their password, and Docker keeps
+      # a health check's output, so the answer is thrown away.
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:1984/api/streams"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      start_interval: 1s
+
+volumes:
+  caddy-data:

@@ -74,6 +74,9 @@ go2rtc (checked against the repo at tag `v1.11.0`, released 2026-12-16)
 TLS
 - Let's Encrypt validates HTTP-01 on port 80 only and TLS-ALPN-01 on port 443 only. ([challenge types](https://letsencrypt.org/docs/challenge-types/))
 - Caddy 2.11.9 enables both challenges by default and accepts those ports being forwarded to other internal ports. `tls { issuer acme { disable_http_challenge } }` leaves TLS-ALPN only. ([automatic HTTPS](https://caddyserver.com/docs/automatic-https), [tls directive](https://caddyserver.com/docs/caddyfile/directives/tls))
+- Private mode on a bare IP needs `default_sni` (found in step 3.2). Clients send no server name for an IP address; Caddy then looks for a certificate for the address the connection arrived on, which inside Docker is the container's own, and ends the handshake with `tlsv1 alert internal error`. `default_sni {$PRIVATE_HOST}` fixes it.
+- Client addresses survive Docker's port publishing (step 3.2): a request made on the host to its LAN address reached the upstream with `X-Forwarded-For: <server LAN address>`, and a forged `X-Forwarded-For` was discarded. Host networking is not needed. Not yet seen from a second device.
+- Caddy also listens on port 80 inside its container, to redirect to HTTPS. That port is not published.
 - DNS-01 is not an option: the DDNS provider in use documents no way to set TXT records for its hostnames.
 
 Two-factor
@@ -99,25 +102,24 @@ Toolchain versions
 - Stream proxy (step 2.5). axum 0.8.9 itself depends on tokio-tungstenite 0.29.0, so the app uses 0.29 as well and the build holds one copy (0.30.0 exists; move when axum does). Also added: futures-util 0.3.34, serde_json 1.0.158, and the `ws` feature of axum. axum's and tungstenite's `Message` types are separate; text is copied across and binary `Bytes` are handed over without copying.
 - go2rtc reads a player message as `{type, value}` only, and for `mse` the value is a codec list (`internal/api/ws/ws.go`, `internal/mp4/ws.go`). It picks the stream from the `src` in the URL, which the app builds. `stream.rs` rebuilds the message from those two fields.
 - An open stream asks every 2 seconds whether its session is still live, which is how logout and expiry close it. Measured against the real go2rtc with both cameras open: SIGTERM stopped the app in 0.01 s with exit code 0 (an upgraded WebSocket does not hold up axum's graceful shutdown), both streams closed, and go2rtc's connections to the cameras went from 2 back to 0.
+- The go2rtc container has no host port, but on Linux its address on the Compose network is reachable from the host. That is how the end-to-end test (`backend/tests/e2e.rs`) reaches it; the test runs the app in-process, so it does not go through Caddy.
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
 
 Deployment host
 - Linux on x86_64 with Docker and Docker Compose. `ffprobe` is available for the camera checks in step 1.2. Facts that identify this one server (its addresses, its operating system release, what else runs on it) are kept out of this file; the address Caddy listens on is `BIND_ADDR` in `.env`.
-- Installed in step 0.2: Rust 1.101.0 with clippy and rustfmt (rustup, in `~/.cargo/bin`), Elm 0.19.4 (`~/.local/bin/elm`, checksum matched the GitHub release).
+- Installed in step 0.2: Rust 1.101.0 with clippy and rustfmt (rustup, in `~/.cargo/bin`), Elm 0.19.4 (`~/.local/bin/elm`, checksum matched the GitHub release). Images must build with Docker's classic builder, without the buildx plugin: the `Dockerfile` must not use BuildKit features (`RUN --mount`, `ADD --checksum`, heredocs).
 - Host port 80 is not available to this project, so HTTP-01 is not used.
 
 **Not yet verified — check at the step named**
-- The app still stops promptly on SIGTERM while a stream WebSocket is open (axum's graceful shutdown waits for open connections) → step 2.6.
-- Caddy sees real client addresses through Docker's port publishing, which the per-address login throttle depends on → step 3.2.
 - Playback on the user's phone → step 4.3.
-- Caddy gets a certificate when only WAN 443 is forwarded (inferred from the docs) → step 5.1.
-- How to trust Caddy's private certificate on a phone, and whether the phone's browser allows the video WebSocket without it → step 5.3.
-- Current ZeroTier setup steps → step 5.3.
+- Caddy gets a certificate when only WAN 443 is forwarded (inferred from the docs) → step 5.2.
+- How to trust Caddy's private certificate on a phone, and whether the phone's browser allows the video WebSocket without it → step 5.4.
+- Current ZeroTier setup steps → step 5.4.
 
 ## 4. Repository layout (target)
 
 ```
-PLAN.md  CLAUDE.md  README.md  compose.yaml  Dockerfile  .env.example
+PLAN.md  CLAUDE.md  README.md  compose.yaml  compose.dev.yaml  Dockerfile  .dockerignore  .env.example
 caddy/     private.Caddyfile  public.Caddyfile
 config/    app.example.toml  go2rtc.example.yaml      (real app.toml, go2rtc.yaml are gitignored)
 backend/   Cargo.toml  Cargo.lock  src/{main,lib,auth,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
@@ -189,13 +191,13 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 
 ### M3 — Local HTTPS stack (private mode)
 
-- [ ] **3.1 Image and Compose service.** Needs M2.
+- [x] **3.1 Image and Compose service.** Needs M2.
   Do: a multi-stage `Dockerfile` (Elm build, Rust release build, slim runtime running as a non-root user); an `app` service in `compose.yaml` with `config/app.toml` mounted read-only, no `ports:`, and `depends_on: go2rtc`. A `compose.dev.yaml` that bind-mounts `frontend/dist` so UI edits need no image rebuild. `docker compose run --rm app add-user` must work, since that is how users are created on a deployed instance.
   Done when: `docker compose up -d --build` leaves both services healthy, `/healthz` answers from inside the network, and `add-user` runs in the container.
 - [ ] **3.2 Caddy in private mode.** Needs 3.1.
   Do: a `caddy` service, the only one with `ports:`, published as `${BIND_ADDR}:8443:8443` and loading `caddy/${MODE}.Caddyfile`. `caddy/private.Caddyfile` serves `https://{$PRIVATE_HOST}:8443` with `tls internal`, an HSTS header, and `reverse_proxy app:8080`. Persist Caddy's data volume. For this step set `PRIVATE_HOST` and `BIND_ADDR` to the LAN address.
   USER: if `ufw` is active, allow 8443/tcp.
-  Done when: `curl -k https://$PRIVATE_HOST:8443/healthz` works from the host; the end-to-end test from 2.6 passes through Caddy; the app log shows the caller's real LAN address rather than a Docker bridge address (if not, run Caddy with host networking and note it in §3); Caddy's is the only new listening port on the host, and only on `BIND_ADDR`.
+  Done when: `curl -k https://$PRIVATE_HOST:8443/healthz` works from the host; a login and a camera stream work through Caddy (the end-to-end test from 2.5 runs the app in-process and cannot check this; use a throwaway user, or give that test a base URL to aim at); the app log shows the caller's real LAN address rather than a Docker bridge address (if not, run Caddy with host networking and note it in §3); Caddy's is the only new listening port on the host, and only on `BIND_ADDR`.
 
 ### M4 — Elm frontend (`frontend/`)
 

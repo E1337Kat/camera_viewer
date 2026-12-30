@@ -1,0 +1,10 @@
+# Only what the Dockerfile needs is sent to the image build. Everything else is
+# left out by default, so config/ and .env can never end up inside an image.
+*
+!backend/Cargo.toml
+!backend/Cargo.lock
+!backend/src/
+!frontend/build.sh
+!frontend/elm.json
+!frontend/src/
+!frontend/static/
