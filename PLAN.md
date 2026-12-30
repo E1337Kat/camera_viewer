@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and steps 2.1–2.2 are done; next is step 2.3. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1 and steps 2.1–2.3 are done; next is step 2.4. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -81,6 +81,11 @@ Two-factor
 - `qrcode` 0.15.0 can draw a QR code as terminal text. `rpassword` 8.0.0 reads a password without echo.
 - Enrolment URL format: `otpauth://totp/<Issuer>:<account>?secret=<base32>&issuer=<Issuer>`, with the issuer given in both places. ([Key URI format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format))
 - The server clock is NTP-synchronised, which TOTP depends on.
+- Resolved in step 2.3 and read in the crate sources: totp-rs 6.0.0 (features `otpauth`, `gen_secret`), qrcode 0.15.0 with `default-features = false` (the text renderer needs none of them, which leaves out the `image` crate), rpassword 8.0.0.
+- totp-rs 6: `Builder::new()` defaults to SHA-1, 6 digits, a 30-second step and a skew of 1; `totp.rs` sets all four anyway. `build()` refuses a secret under 128 bits. `Totp::check(code, time)` returns the matched step as `Option<u64>`, the lowest one in the window, and its docs say that accepting a step only once is the caller's job. A code must be exactly six ASCII digits; spaces and signs are refused. Codes are compared in constant time. `Secret::generate()` gives 160 bits from the `rand` CSPRNG, and `Secret`'s `Debug` prints `REDACTED`. `to_url()` gives `otpauth://totp/Private%20Webcam:<name>?secret=<base32>&issuer=Private%20Webcam`.
+- The RFC 6238 test vectors are eight digits long. A six-digit code is the last six of them (`tests/totp.rs`).
+- rpassword reads from `/dev/tty`, not from standard input, so `add-user` fails with a clear message when there is no terminal. To run it from a script for a test, give it a pseudo-terminal: `script -qec "<binary> add-user" /dev/null`.
+- Checked in step 2.3 with an independent TOTP written in Python (standard library only): its code for a secret printed by `add-user` was accepted by `totp::verify`, and refused the second time. The user then scanned the QR code from `add-user` with an authenticator app, and the app's code matched the server's.
 
 Toolchain versions
 - Rust stable 1.101.0. Crates: axum 0.8.9 (feature `ws`, MSRV 1.80), tokio 1.55, tokio-tungstenite 0.30.0, argon2 0.6.0, tower-http 0.7.1, toml 1.2, rand 0.10.
@@ -161,11 +166,11 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 - [x] **2.2 Password hashing.** Needs 2.1.
   Do: `password.rs` with two functions, hash and verify, using argon2id with the crate defaults. Verification runs on `spawn_blocking`. Verify against a dummy hash when the username is unknown so timing does not reveal valid names.
   Done when: tests cover the right password, a wrong one, and an unknown user.
-- [ ] **2.3 TOTP and the `add-user` command.** Needs 2.2.
+- [x] **2.3 TOTP and the `add-user` command.** Needs 2.2.
   Do: `totp.rs` with generate-secret, build-enrolment-URL, and verify. Parameters: SHA-1, 6 digits, 30-second step, one step of skew either way (what every authenticator app supports). Verify also takes the user's last accepted time step and rejects that step or any earlier one, so a code cannot be replayed. `cli.rs` with `add-user`: prompt for a username and a no-echo password (reject fewer than 12 characters), generate a secret, then print the `[[users]]` block to paste into `app.toml`, the enrolment URL, and a QR code drawn in the terminal.
   Done when: tests pass the RFC 6238 SHA-1 test vectors, accept the adjacent steps, reject two steps away, and reject a replayed code. USER: scan the QR with an authenticator app and confirm that the app's code matches a code printed by a throwaway check.
 - [ ] **2.4 Sessions and auth routes.** Needs 2.3.
-  Do: `session.rs` with a 32-byte random token, an in-memory store keyed by the token's SHA-256, and absolute expiry from `session_ttl_hours`. Cookie `__Host-session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Routes `login`, `logout`, `session`. Login takes username, password and code in one request, checks both factors every time without stopping at the first failure, and answers every kind of failure with the same 401. A session extractor that returns 401. Reject any POST whose `Origin` header is missing or differs from `public_origin`. Send `Cache-Control: no-store` on `/api/*`.
+  Do: keep each user's last accepted TOTP step in memory and pass it to `totp::verify`, which returns the new one (a restart forgets it, so a code seen in the last 90 seconds could be used once more; accepted). `session.rs` with a 32-byte random token, an in-memory store keyed by the token's SHA-256, and absolute expiry from `session_ttl_hours`. Cookie `__Host-session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Routes `login`, `logout`, `session`. Login takes username, password and code in one request, checks both factors every time without stopping at the first failure, and answers every kind of failure with the same 401. A session extractor that returns 401. Reject any POST whose `Origin` header is missing or differs from `public_origin`. Send `Cache-Control: no-store` on `/api/*`.
   Done when: tests cover login → session → logout → 401; right password with wrong code → 401; right code with wrong password → 401; the two 401 bodies are identical; the exact cookie attributes; an expired session; a wrong `Origin`.
 - [ ] **2.5 Login throttle.** Needs 2.4.
   Do: `throttle.rs` counting failed logins in two ways: 5 per client address in 15 minutes, and 5 per username in 15 minutes. Either limit gives 429 with `Retry-After`. Take the address from the `X-Forwarded-For` entry that Caddy sets. Keep counts in memory and prune old entries. Put a comment on the per-username limit explaining the trade: it caps guessing of the 6-digit code even from many addresses, at the cost that someone who knows a username can block new logins for that user (open sessions keep working).

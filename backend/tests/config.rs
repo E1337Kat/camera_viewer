@@ -6,7 +6,7 @@ use private_webcam::config;
 // that neither ever appears in an error message.
 const PASSWORD_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$bm90LWEtcmVhbC1zYWx0$bm90LWEtcmVhbC1oYXNo";
-const TOTP_SECRET: &str = "JBSWY3DPEHPK3PXP";
+const TOTP_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
 const GOOD_CONFIG: &str = r#"
 public_origin = "https://cameras.example.net"
@@ -17,7 +17,7 @@ session_ttl_hours = 24
 [[users]]
 name = "alice"
 password_hash = "$argon2id$v=19$m=19456,t=2,p=1$bm90LWEtcmVhbC1zYWx0$bm90LWEtcmVhbC1oYXNo"
-totp_secret = "JBSWY3DPEHPK3PXP"
+totp_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 
 [[cameras]]
 id = "cam1"
@@ -77,7 +77,7 @@ fn session_lasts_a_week_when_not_set() {
 
 #[test]
 fn user_without_totp_secret_is_refused() {
-    let config_text = good_config_with("totp_secret = \"JBSWY3DPEHPK3PXP\"\n", "");
+    let config_text = good_config_with("totp_secret = \"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\"\n", "");
     let message = refusal_message(&config_text);
     assert!(message.contains("[[users]] block 1"), "{message}");
     assert!(message.contains("`totp_secret` is missing"), "{message}");
@@ -85,9 +85,34 @@ fn user_without_totp_secret_is_refused() {
 
 #[test]
 fn user_with_blank_totp_secret_is_refused() {
-    let config_text =
-        good_config_with("totp_secret = \"JBSWY3DPEHPK3PXP\"", "totp_secret = \"  \"");
+    let config_text = good_config_with(
+        "totp_secret = \"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\"",
+        "totp_secret = \"  \"",
+    );
     assert!(refusal_message(&config_text).contains("`totp_secret` is missing"));
+}
+
+#[test]
+fn damaged_totp_secrets_are_refused() {
+    let damaged_secrets = [
+        // Too short: 80 bits, where at least 128 are required.
+        "MFRGGZDFMZTWQ2LK",
+        // `1` and `8` are not base32 characters.
+        "MFRGGZDFMZTWQ2LKMFRGGZDFMZTWQ118",
+        // The placeholder from the example file.
+        "REPLACE-WITH-SECRET-FROM-ADD-USER",
+    ];
+    for damaged_secret in damaged_secrets {
+        let message = refusal_message(&good_config_with(TOTP_SECRET, damaged_secret));
+        assert!(
+            message.contains("`totp_secret` must be a secret made by the add-user command"),
+            "{damaged_secret} gave: {message}"
+        );
+        assert!(
+            !message.contains("MFRGGZDFMZTWQ2LK"),
+            "the message quotes part of the secret: {message}"
+        );
+    }
 }
 
 #[test]
@@ -254,17 +279,20 @@ fn misspelled_key_is_refused_with_its_line_number() {
 #[test]
 fn toml_mistake_on_a_secret_line_does_not_show_the_secret() {
     let unclosed_quote = good_config_with(
-        "totp_secret = \"JBSWY3DPEHPK3PXP\"",
-        "totp_secret = \"JBSWY3DPEHPK3PXP",
+        "totp_secret = \"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\"",
+        "totp_secret = \"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
     );
-    let secret_without_quotes = good_config_with("\"JBSWY3DPEHPK3PXP\"", "JBSWY3DPEHPK3PXP");
+    let secret_without_quotes = good_config_with(
+        "\"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\"",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+    );
     let hash_of_wrong_type = good_config_with(&format!("\"{PASSWORD_HASH}\""), "1234567890");
 
     for config_text in [unclosed_quote, secret_without_quotes, hash_of_wrong_type] {
         let message = refusal_message(&config_text);
         assert!(message.contains("problem at line"), "{message}");
         assert!(
-            !message.contains("JBSWY3DPEHPK3PXP"),
+            !message.contains("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
             "message shows the secret: {message}"
         );
         assert!(

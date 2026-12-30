@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::password;
+use crate::{password, totp};
 
 /// One week. Used when `session_ttl_hours` is left out of the file.
 const DEFAULT_SESSION_TTL_HOURS: u64 = 168;
@@ -215,6 +215,9 @@ fn validate_user(raw_user: RawUser) -> Result<User, String> {
     // The second factor is not optional: a user with no TOTP secret would be
     // a user who can log in with a password alone.
     let totp_secret = required(raw_user.totp_secret, "totp_secret")?;
+    if !totp::is_usable_secret(&totp_secret) {
+        return Err("`totp_secret` must be a secret made by the add-user command".to_string());
+    }
 
     Ok(User {
         name,

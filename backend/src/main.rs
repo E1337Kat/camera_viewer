@@ -1,14 +1,20 @@
 //! Starts the server: find the config file, check it, listen, and stop cleanly.
+//! With `add-user` as the first argument it runs that command instead.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use private_webcam::{config, web};
+use private_webcam::{cli, config, web};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let first_argument = std::env::args_os().nth(1);
+    if first_argument.is_some_and(|argument| argument == "add-user") {
+        return add_user();
+    }
+
     // Logs go to stderr at INFO and above. `docker compose logs` shows them.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -18,6 +24,18 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             tracing::error!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the `add-user` command. It talks to a person at a terminal, so a
+/// problem is printed plainly instead of being logged.
+fn add_user() -> ExitCode {
+    match cli::add_user() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("add-user: {message}");
             ExitCode::FAILURE
         }
     }
