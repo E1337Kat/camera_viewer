@@ -1,24 +1,24 @@
 //! `/healthz`, called on the router in-process with no network.
 
-use axum::body::{Body, to_bytes};
+mod common;
+
+use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use private_webcam::web;
-use tower::ServiceExt;
+use common::{body_text, send, test_state};
 
 #[tokio::test]
 async fn healthz_answers_ok_and_nothing_else() {
     let request = Request::get("/healthz").body(Body::empty()).unwrap();
-    let response = web::router().oneshot(request).await.unwrap();
+    let response = send(&test_state(), request).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert_eq!(&body[..], b"ok");
+    assert_eq!(body_text(response).await, "ok");
 }
 
 #[tokio::test]
 async fn unknown_path_is_not_found() {
     let request = Request::get("/api/config").body(Body::empty()).unwrap();
-    let response = web::router().oneshot(request).await.unwrap();
+    let response = send(&test_state(), request).await;
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

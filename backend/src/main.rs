@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use private_webcam::{cli, config, web};
 use tokio::net::TcpListener;
@@ -65,7 +66,8 @@ async fn run() -> Result<(), String> {
         "started"
     );
 
-    axum::serve(listener, web::router())
+    let state = Arc::new(web::AppState::new(config));
+    axum::serve(listener, web::router(state))
         .with_graceful_shutdown(wait_for_stop_request(terminate_signal))
         .await
         .map_err(|error| format!("server stopped with an error: {error}"))?;

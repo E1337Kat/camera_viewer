@@ -93,6 +93,9 @@ Toolchain versions
 - The toml crate's error text prints the source line where the mistake is, and for a value of the wrong type it quotes the value. In `app.toml` that line can be a password hash or a TOTP secret, so `config.rs` reports only the line and column (`toml::de::Error::span`).
 - argon2 0.6.0 (resolved in step 2.2 with password-hash 0.6.1 and phc 0.6.1; read in the crate source). The 0.6 API differs from 0.5 examples: `Argon2::default().hash_password(bytes)` makes the random salt itself (default feature `getrandom`), and there is no `SaltString` or `OsRng` to pass. The parsed hash type is `argon2::password_hash::phc::PasswordHash`. `Argon2::default()` is argon2id, version 19, `m=19456` (19 MiB), `t=2`, `p=1`. `verify_password` takes the cost settings from the stored hash, not from the `Argon2` value, and compares outputs in constant time.
 - One password check takes about 20 ms in a release build on the deployment host and about 430 ms in a debug build. A check for an unknown user (against the dummy hash in `password.rs`) took the same time over 100 runs each: median 20.0 ms for both.
+- Resolved in step 2.4 and read in the crate sources: rand 0.10.5 and sha2 0.11.3. `rand::fill(&mut bytes[..])` fills from the thread-local generator, a ChaCha12 stream seeded from the operating system and reseeded every 64 kB. `Sha256::digest(bytes).into()` gives a `[u8; 32]`.
+- axum 0.8: an extractor implements `FromRequestParts<S>` with a plain `async fn` (no `#[async_trait]`). Middleware is `axum::middleware::from_fn` / `from_fn_with_state`. `Router::layer` also wraps the 404 fallback, so `/api/` paths that do not exist get `no-store` too. axum logs a rejected extractor's message at TRACE under the target `axum::rejection`, and for JSON that message can quote the body; `auth::login` takes the body as a `Result` and drops the rejection unread, and logging must stay at INFO or above.
+- The session cookie as sent: `__Host-session=<64 hex characters>; Max-Age=<session seconds>; Path=/; Secure; HttpOnly; SameSite=Strict`. Logout sends the same with an empty value and `Max-Age=0`.
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
 
 Deployment host
@@ -114,8 +117,8 @@ Deployment host
 PLAN.md  CLAUDE.md  README.md  compose.yaml  Dockerfile  .env.example
 caddy/     private.Caddyfile  public.Caddyfile
 config/    app.example.toml  go2rtc.example.yaml      (real app.toml, go2rtc.yaml are gitignored)
-backend/   Cargo.toml  Cargo.lock  src/{main,lib,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
-frontend/  elm.json  src/Main.elm  static/{index.html,main.js,cam-player.js,video-rtc.js,style.css}
+backend/   Cargo.toml  Cargo.lock  src/{main,lib,auth,cli,config,password,totp,session,throttle,stream,web}.rs  tests/
+frontend/  elm.json  build.sh  src/{Main,Api}.elm  static/{index.html,main.js,cam-player.js,video-rtc.js,style.css}
 ```
 
 `main.rs` only starts the server. Everything else is in the library (`lib.rs` lists the modules) so that the tests in `backend/tests/` can call it in-process.
@@ -134,6 +137,8 @@ HTTP surface of the app, complete:
 | `GET /api/session` | session | `{username, cameras: [{id, label}]}` or 401. Elm calls this on load. |
 | `GET /api/stream/{id}` | session | WebSocket, proxied to go2rtc. |
 | `GET /*` | none | Static UI files. The UI shell is public; it contains no secrets. |
+
+Every POST needs an `Origin` header equal to `public_origin`, or it gets 403 before anything else is looked at. Every 401, 403 and 400 has an empty body.
 
 ## 5. MVP
 
@@ -169,7 +174,7 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 - [x] **2.3 TOTP and the `add-user` command.** Needs 2.2.
   Do: `totp.rs` with generate-secret, build-enrolment-URL, and verify. Parameters: SHA-1, 6 digits, 30-second step, one step of skew either way (what every authenticator app supports). Verify also takes the user's last accepted time step and rejects that step or any earlier one, so a code cannot be replayed. `cli.rs` with `add-user`: prompt for a username and a no-echo password (reject fewer than 12 characters), generate a secret, then print the `[[users]]` block to paste into `app.toml`, the enrolment URL, and a QR code drawn in the terminal.
   Done when: tests pass the RFC 6238 SHA-1 test vectors, accept the adjacent steps, reject two steps away, and reject a replayed code. USER: scan the QR with an authenticator app and confirm that the app's code matches a code printed by a throwaway check.
-- [ ] **2.4 Sessions and auth routes.** Needs 2.3.
+- [x] **2.4 Sessions and auth routes.** Needs 2.3.
   Do: keep each user's last accepted TOTP step in memory and pass it to `totp::verify`, which returns the new one (a restart forgets it, so a code seen in the last 90 seconds could be used once more; accepted). `session.rs` with a 32-byte random token, an in-memory store keyed by the token's SHA-256, and absolute expiry from `session_ttl_hours`. Cookie `__Host-session` with `Secure; HttpOnly; SameSite=Strict; Path=/`. Routes `login`, `logout`, `session`. Login takes username, password and code in one request, checks both factors every time without stopping at the first failure, and answers every kind of failure with the same 401. A session extractor that returns 401. Reject any POST whose `Origin` header is missing or differs from `public_origin`. Send `Cache-Control: no-store` on `/api/*`.
   Done when: tests cover login → session → logout → 401; right password with wrong code → 401; right code with wrong password → 401; the two 401 bodies are identical; the exact cookie attributes; an expired session; a wrong `Origin`.
 - [ ] **2.5 Stream proxy.** Needs 2.4 and 1.1.
@@ -242,4 +247,4 @@ Decided against unless needs change: WebRTC (extra exposed UDP port for about ha
 ## 8. Open decisions for the user
 
 1. **WAN port (public mode).** Let's Encrypt can only validate on WAN port 443 or 80. Recommended: forward WAN 443 → server 8443, giving the URL `https://<PUBLIC_HOST>/`. Alternative if 443 is not available: forward WAN 80 → Caddy's HTTP port for validation only, and serve the site on any other WAN port. A self-signed certificate on an arbitrary port is possible but trains you to click through browser warnings, so it is not recommended.
-2. **Public, VPN-only, or both.** The plan builds both modes. Which one this instance runs day to day can wait until 5.3 shows whether the VPN is reliable on your devices.
+2. **Public, VPN-only, or both.** The plan builds both modes. Which one this instance runs day to day can wait until 5.4 shows whether the VPN is reliable on your devices.
