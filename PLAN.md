@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0 is done; next is step 1.1. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0 and M1 are done; next is step 2.1. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -52,12 +52,22 @@ Cameras
 - The C113 is in the applies-to list of TP-Link's RTSP guide. URLs are `rtsp://USER:PASS@IP:554/stream1` (high quality) and `/stream2` (standard quality). ONVIF is on port 2020. ([FAQ 2680](https://www.tp-link.com/us/support/faq/2680/))
 - RTSP needs a **Camera Account** made in the Tapo app: camera Live View → Device Settings → Advanced Settings → Camera Account. Username and password are each 6–32 characters and separate from the Tapo login.
 - Only two of {Tapo Care cloud, microSD recording, RTSP/ONVIF} work at once. With all three on, RTSP is switched off automatically. ([FAQ 4465](https://www.tp-link.com/us/support/faq/4465/))
+- Measured on both cameras with `ffprobe` in step 1.2. `stream1`: H.264 High profile, level 5.0, 2304×1296, 15 fps, yuv420p. `stream2`: H.264 High profile, level 3.1, 1280×720, 15 fps. Both carry one audio track: PCM A-law (PCMA), 8 kHz, mono, 64 kbit/s. `stream1` of an indoor, mostly still scene ran at about 1.1 Mbit/s.
+- Until RTSP is switched on in the Tapo app, ports 554 and 2020 refuse connections; ports 443 and 8800 (the Tapo app's own protocol) are open either way. The cameras burn the date, time and a "tapo" logo into the picture.
 
 go2rtc (checked against the repo at tag `v1.11.0`, released 2026-12-16)
 - Docker image `alexxit/go2rtc:1.11.0`. The `-slim` tag has no FFmpeg.
 - Player WebSocket: `/api/ws?src=<stream>`. The client sends `{"type":"mse","value":"<codec list>"}`; the server answers with a `video/mp4; codecs=…` text message, then binary MP4 fragments.
 - `www/video-rtc.js` exports `class VideoRTC extends HTMLElement` and registers nothing itself. Defaults: `mode = 'webrtc,mse,hls,mjpeg'`, `media = 'video,audio'`. A `src` that starts with `/` becomes `ws(s)://<page origin><src>`. It reconnects at most every 15 s, and closes the socket 5 s after the tab is hidden or the element is removed. It uses `ManagedMediaSource` when present (Safari 17+), otherwise `MediaSource`. The MSE player was rewritten in 1.10.0, so read the vendored file rather than older examples.
 - Config: `api.listen`, `api.allow_paths` (path allow-list), `app.modules` (module allow-list), `${ENV_VAR}` substitution, `#media=video` on an RTSP source to drop audio, and a test source `ffmpeg:virtual?video#video=h264`.
+- `app.modules`, tested in step 1.1 by removing one module at a time. Test pictures need `[api, ws, mp4, mjpeg, ffmpeg, exec]`: `mp4` serves the MSE messages on `/api/ws`, `mjpeg` serves `frame.jpeg`, and an `ffmpeg:` source runs through `exec`. RTSP sources need `[api, ws, rtsp, mp4, mjpeg]` with `rtsp.listen: ""` to keep the RTSP server off; this was confirmed on the real cameras in step 1.2. `frame.jpeg` works without the `ffmpeg` module because it calls the FFmpeg binary directly. With either list go2rtc listens on port 1984 only.
+- `api.allow_paths`: a path that is not listed answers `404 page not found`. That covers `/api/config`, `/api/exit`, `/api/restart`, `/api/log` and the web UI at `/`.
+- `/api/streams` stays on the allow-list and accepts `PUT`, so a peer on the Compose network could try to add a stream. An `exec:` source sent that way is refused with 400 (`source not supported`), and the read-only config mount stops go2rtc saving changes. Invariant 2 remains the real protection.
+- `frame.jpeg` answers 200 with an empty body when the source cannot be opened, so check the bytes, not the status.
+- go2rtc connects to a camera on demand (step 1.2): no connection to port 554 after start-up, one while a viewer or a `frame.jpeg` request is attached, and none again within a second of the last one leaving. In `/api/streams` an idle stream has an empty `consumers` list.
+- For the cameras' level 5.0 video the MSE answer is still `video/mp4; codecs="avc1.640029"` (level 4.1). Watch for this when a real browser plays it in step 4.2.
+- `/api/ws` accepts a request with no `Origin` header; when one is sent, its host must equal the `Host` header (read in `internal/api/ws/ws.go`, not tested). The proxy in step 2.6 must therefore not pass the browser's `Origin` upstream.
+- In `docker compose ps`, the PORTS column shows `1984/tcp, 8554-8555/tcp, 8555/udp` for go2rtc. Those are ports the image declares, not published ones. A published port is written `0.0.0.0:1984->1984/tcp`, and `docker port <container>` prints nothing when there is none.
 - The go2rtc API is dangerous if exposed: its README says API access can lead to full server access through `exec`/`echo` sources. Hence invariant 2 in `CLAUDE.md`.
 - PCMA camera audio is repackaged to FLAC for MSE automatically; no transcoding config is needed (relevant to §7 only).
 
@@ -82,9 +92,6 @@ Deployment host
 - Host port 80 is not available to this project, so HTTP-01 is not used.
 
 **Not yet verified — check at the step named**
-- RTSP really is offered by this C113 firmware; the audio codec; stream2 resolution → step 1.2.
-- The smallest `app.modules` list that still serves MSE → step 1.1.
-- go2rtc connects to a camera only while someone is watching (inferred: preloading is opt-in) → step 1.2.
 - Caddy sees real client addresses through Docker's port publishing, which the per-address login throttle depends on → step 3.2.
 - Playback on the user's phone → step 4.3.
 - Caddy gets a certificate when only WAN 443 is forwarded (inferred from the docs) → step 5.1.
@@ -129,12 +136,12 @@ HTTP surface of the app, complete:
 
 ### M1 — Media relay
 
-- [ ] **1.1 go2rtc with test streams.** Needs 0.1.
+- [x] **1.1 go2rtc with test streams.** Needs 0.1.
   Do: `compose.yaml` with a `go2rtc` service (`alexxit/go2rtc:1.11.0`, config mounted read-only, **no `ports:`**, `restart: unless-stopped`). In `config/go2rtc.yaml` define `cam1` and `cam2` as `ffmpeg:virtual` test sources that look different. Restrict `api.allow_paths` to `/api/ws`, `/api/streams`, `/api/frame.jpeg`, and set `app.modules` to the smallest list that works.
   Done when: from inside the Compose network, `/api/streams` lists both streams and `/api/frame.jpeg?src=cam1` returns a JPEG; a path outside the allow-list (try `/api/config`) is refused; `docker compose ps` shows no published ports; `ss -tln` on the host shows nothing on 1984, 8554 or 8555.
-- [ ] **1.2 Real cameras.** Needs 1.1. Not a blocker: every later step works on the test streams, so do this whenever the cameras are ready.
+- [x] **1.2 Real cameras.** Needs 1.1. Not a blocker: every later step works on the test streams, so do this whenever the cameras are ready.
   USER: for each camera, create the Camera Account (§3), avoid password characters that need URL-encoding, give the camera a DHCP reservation, and keep at most one of Tapo Care and microSD recording switched on.
-  Do: run `ffprobe -rtsp_transport tcp` against `stream1` and `stream2` on each camera and record codec, resolution, frame rate and audio codec in §3. Put `rtsp://…/stream1#media=video` in `config/go2rtc.yaml`.
+  Do: run `ffprobe -rtsp_transport tcp` against `stream1` and `stream2` on each camera and record codec, resolution, frame rate and audio codec in §3. Put `rtsp://…/stream1#media=video` in `config/go2rtc.yaml` and switch `app.modules` to the RTSP list (§3).
   Done when: `frame.jpeg` for each camera is a real picture; with no viewer attached, go2rtc holds no connection to the cameras (check its log or `/api/streams`).
 
 ### M2 — Backend (`backend/`)

@@ -36,5 +36,9 @@ Do not weaken any of these without the user's explicit approval. If a task seems
 
 - Toolchains: `cargo`/`rustc` live in `~/.cargo/bin`, `elm` in `~/.local/bin`. If `cargo` is not found in a tool shell, call `~/.cargo/bin/cargo` or prefix the command with `PATH="$HOME/.cargo/bin:$PATH"`.
 - Check that secret files are ignored: `git check-ignore -v config/app.toml config/go2rtc.yaml .env`
+- Start or update the stack: `docker compose up -d`. After editing `config/go2rtc.yaml`: `docker compose up -d --force-recreate go2rtc`.
+- Logs: `docker compose logs -f go2rtc`.
+- Ask go2rtc something (it has no host port, so run the request inside its container): `docker compose exec go2rtc curl -s http://localhost:1984/api/streams`
+- Check that nothing is published: `docker compose ps` must show no `->` in the PORTS column, and `ss -tln | grep -E ':(1984|8554|8555)\b'` on the host must print nothing.
 
-More to be added as steps land (build, test, run the stack, view logs).
+More to be added as steps land (build, test).

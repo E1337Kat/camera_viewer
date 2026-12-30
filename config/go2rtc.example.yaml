@@ -2,11 +2,31 @@
 # the RTSP URLs contain the camera account password.
 #
 # go2rtc must never be reachable from outside the Compose network. Its API can
-# run commands on the server, so it gets no published port and a short allow-list.
+# run commands on the server, so it gets no published port, a short path
+# allow-list, and only the modules it needs.
+
+app:
+  # go2rtc loads only the modules named here. Everything else it can do
+  # (WebRTC, HomeKit, running scripts, ...) stays switched off.
+  #   api, ws  the HTTP server and its /api/ws player socket
+  #   rtsp     reads rtsp:// cameras
+  #   mp4      the video format the browser player asks for (MSE)
+  #   mjpeg    /api/frame.jpeg snapshots
+  modules: [api, ws, rtsp, mp4, mjpeg]
+  # Test pictures are drawn by running FFmpeg, which needs two more modules
+  # and not rtsp. Use this line instead, together with the test streams below:
+  # modules: [api, ws, mp4, mjpeg, ffmpeg, exec]
 
 api:
   listen: ":1984"
+  # Any path not listed here answers 404, including the web UI and /api/config.
   allow_paths: [/api/ws, /api/streams, /api/frame.jpeg]
+
+rtsp:
+  # The rtsp module would also start an RTSP server on port 8554 that hands the
+  # camera pictures to anything on the Compose network without a login. We only
+  # need it to read cameras, so the server stays off.
+  listen: ""
 
 streams:
   # Real cameras. USER and PASSWORD are the Camera Account made in the Tapo app
@@ -14,6 +34,7 @@ streams:
   cam1: rtsp://CAMERA_USER:CAMERA_PASSWORD@192.168.0.11:554/stream1#media=video
   cam2: rtsp://CAMERA_USER:CAMERA_PASSWORD@192.168.0.12:554/stream1#media=video
 
-  # Test pictures, for development without cameras. Use these instead of the lines above.
+  # Test pictures, for development without cameras. Use these instead of the
+  # lines above, and switch `app.modules` to the test list.
   # cam1: ffmpeg:virtual?video#video=h264
   # cam2: ffmpeg:virtual?video=testsrc2#video=h264

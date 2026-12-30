@@ -1,0 +1,15 @@
+# All services share Compose's default private network and reach each other by
+# service name. Only Caddy (added in plan step 3.2) may publish a host port.
+
+services:
+  # Media relay: reads the cameras and repackages the video for browsers.
+  #
+  # No `ports:` entry, ever. go2rtc's API has no login and can be used to run
+  # commands on the server, so it must stay reachable only from this network.
+  go2rtc:
+    image: alexxit/go2rtc:1.11.0
+    restart: unless-stopped
+    volumes:
+      # Read-only: the file holds camera passwords, and go2rtc's API would
+      # otherwise be able to rewrite its own config.
+      - ./config/go2rtc.yaml:/config/go2rtc.yaml:ro
