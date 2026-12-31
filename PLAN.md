@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2, M3 and M4 are done (M4's browser and phone checks were run by the user, on 2026-12-30 and 2026-12-31). In M5, steps 5.1 (the login throttle) and 5.2 (the public certificate) are done, and the instance runs in public mode; step 5.3 (the check from outside and the README runbook) is done too, which completes the MVP in public mode (§6). Step 5.4 (VPN-only) is open and optional: its README section is written, but nothing in it has been tried yet, because the user chose to keep the site in public mode for now. What is left of it is listed in the step. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2, M3 and M4 are done (M4's browser and phone checks were run by the user, on 2026-12-30 and 2026-12-31). In M5, steps 5.1 (the login throttle) and 5.2 (the public certificate) are done, and the instance runs in public mode; step 5.3 (the check from outside and the README runbook) is done too, which completes the MVP in public mode (§6). Step 5.4 (VPN-only) is open and optional: its README section is written, but nothing in it has been tried yet, because the user chose to keep the site in public mode for now. What is left of it is listed in the step. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed. M6 (a redesign of the UI, chosen by the user from mock-ups on 2026-12-31) was added the same day; none of its steps has been started.
 
 ## 1. How to use this plan (for Claude)
 
@@ -145,6 +145,11 @@ VPN-only mode (step 5.4, written 2026-12-31, not yet tried)
 - Certificate steps in the README, by source. Read in the maker's documentation: iPhone (Apple 102390 and 102400), Mac (Keychain Access guide), Windows (the "Trusted Root Certification Authorities" wizard), Chrome on Linux (Chromium's `cert_management.md`). Written from memory, because Google's help page covers only Wi-Fi certificates and Mozilla's page would not load: Android and Firefox. The Android and Windows rows are the ones still to confirm on a real device.
 
 **Not yet verified — check at the step named**
+- That Figtree's licence allows shipping the font file with the app, and which file to ship → step 6.1.
+- The current version of `elm/svg` and that it builds under Elm 0.19.4 → step 6.1.
+- Whether hyper-util, as already locked, can make a plain HTTP request with the features axum turns on → step 6.4.
+- How long `frame.jpeg` takes on the real cameras and how large its picture is (it sets the snapshot route's time and size limits) → step 6.4.
+- Whether full screen may be started from an Elm command or only from inside the click, and whether the phone's browser grants the landscape lock → step 6.6.
 - Whether the Android and Windows steps in the README work as written, and whether a phone's browser plays the video (a WebSocket) when the certificate warning is only clicked past → step 5.4.
 - That the phone steps of the ZeroTier checklist match the app → step 5.4.
 
@@ -180,7 +185,9 @@ HTTP surface of the app, complete:
 
 Every POST needs an `Origin` header equal to `public_origin`, or it gets 403 before anything else is looked at. Every 401, 403, 400 and 429 has an empty body.
 
-## 5. MVP
+## 5. Steps
+
+M0 to M5 are the MVP (§6). M6 came after it.
 
 ### M0 — Scaffold
 
@@ -267,6 +274,47 @@ Public exposure is 5.1, 5.2, then 5.3. A VPN-only instance can skip 5.1 and 5.2 
   State on 2026-12-31: the README section "Using it over a VPN" is written from the docs (§3). Still to do, in order: the user checks that the ZeroTier network survived the incident in §3 and that the phone is a member; switch the live site to private mode on the ZeroTier address (this takes the public address offline until it is switched back); the checks below; the user installs the root certificate on a phone and a computer and says where the README's steps were wrong; correct the README; decide which mode runs day to day (§8).
   Done when: from a device on the VPN and off the home Wi-Fi, login and both cameras work at the VPN address; with the VPN switched off the address is unreachable; `ss -tln` shows Caddy listening only on the VPN address.
 
+### M6 — Redesign
+
+Not part of the MVP (§6). The user chose this design on 2026-12-31 from mock-ups: a friendly home-app look, with a bottom bar on phones. The design is written out below so that a step needs nothing but this file. Every step also updates §4 (files and routes) and §3 (facts it confirmed or corrected), and no step may touch a security invariant: the login keeps its three fields in one form, and nothing new is reachable without a session.
+
+**The design**
+
+- Look. Rounded cards on a soft background, in a light and a dark theme. Font: Figtree (weights 400 to 700), served from this site; see §8.3. Card corners 20px, buttons and fields 12 to 14px, round-ended theme button, thumbnails 10px. Every button and field is at least 44px tall. Colours, light then dark: page `#F3F5F7` / `#12161B`; card `#FFFFFF` / `#1C222A`; text `#17202A` / `#EEF1F4`; quiet text `#525D6A` / `#A3ADB8`; lines `#DCE1E7` / `#2E3742` (around form fields `#C9D0D8` / `#3A4552`); the chosen item in a switch `#E4E8EC` / `#303A46`; accent `#0B6E69` / `#5EC9C1` with text on it `#FFFFFF` / `#06201E`; error text `#B3261E` / `#FFB4AB`. Labels laid over the picture are white on `rgba(0,0,0,0.65)` in both themes, with a `#4ADE80` dot beside the word "Live".
+- Theme button. Shows the theme that is on: a sun and "Light", or a moon and "Dark". Pressing it switches. The first visit follows the device's setting; after that the choice is remembered on that device.
+- Login. The theme button top right. Below it a camera icon on an accent square, the heading "Private Webcam" and "Log in to see the cameras." Then one card with the error line (when there is one), Username, Password, "Code from your authenticator app" with the hint "Six digits. It changes every 30 seconds.", and an accent "Log in" button.
+- Viewer, shared. Heading "Cameras" with the number of cameras under it, and "Logged in as <name>". Four controls: "One camera", "All cameras", the theme button, "Log out". On a narrow screen they are a bar fixed to the bottom, four equal buttons with an icon above the label, the chosen view highlighted. On a wide screen they sit in the header instead: the two views as a two-part switch, then the theme button, the name and "Log out". There is no bottom bar on a wide screen.
+- One camera. A card with the live picture (16:9), a status label top left ("Connecting…", "Live", "Connection lost. Trying again…"), a full-screen button bottom right, and under the picture the camera's name and "Watching live". Then "Other cameras" with the line "Showing the last image. Tap one to watch it live.": one card per other camera with a dimmed still picture, the name and "Last image N min ago". Choosing one makes it the live camera. On a narrow screen the list is under the live card, each card a row with a small picture; on a wide screen it is a column on the right, each card with the picture above the name.
+- All cameras. Every camera live, each in a card with its status label, a full-screen button, its name and "Watch alone" (which goes to One camera with it chosen). One column on a narrow screen, two on a wide one.
+- Full screen. The picture alone on black with the camera's name, its status, and a button to leave. On a phone it turns sideways when the browser allows it.
+
+Out of scope, still in §7: lower-quality video for the tiles of "All cameras" (every tile plays the same stream as today, so two cameras use about twice the upload), sound, recording.
+
+- [ ] **6.1 Themes, font, icons, and the login screen.** Needs M4.
+  USER: decide §8.3 (the font) before this step starts.
+  Do: rewrite `static/style.css` around CSS custom properties for the colours above, one set per theme, chosen by a `data-theme` attribute on `<html>`. Add the Figtree font file to `static/` with its licence, loaded by `@font-face` (no request to another site; the CSP stays as it is). `Theme.elm`: the two themes, the button, and what the button says. The initial theme reaches Elm as a flag that `ts/main.ts` works out (the remembered choice, else the device's `prefers-color-scheme`); a port tells `main.ts` when it changes, and `main.ts` sets the attribute and remembers the choice in `localStorage` (it holds the word `light` or `dark`, nothing else). `Icon.elm`: the icons as inline SVG, which needs the `elm/svg` package (the one new dependency of this step; plain `Html.node "svg"` does not draw). Restyle `Login.elm` and the "Loading…" state to the design. The form's fields, messages and behaviour do not change.
+  Done when: the build has no errors; in a browser the login screen matches the design in both themes; the choice survives a reload, and with no remembered choice the page follows the device's setting; a wrong login and a throttled one still show their messages; logging in still works; the browser console reports no CSP violation and the network tab shows no request to another site.
+- [ ] **6.2 Viewer layout and the one-camera view.** Needs 6.1.
+  Do: the shared viewer parts and "One camera" from the design, with the controls as one element that CSS lays out as a bottom bar under about 40rem and as part of the header above it. The status label takes over from today's status line and keeps its three states and `role="status"`. The "Other cameras" cards show the name on a plain tinted box for now (stills come in 6.5). "All cameras" and the full-screen button are not shown until their steps. If `Viewer.elm` passes about 300 lines, split the view from the state.
+  Done when: on the user's phone and computer the screen matches the design in both themes; choosing another camera swaps the live picture; stopping go2rtc shows the lost label and the picture recovers; logout works and a failed logout still shows its message; a config with one camera shows no "Other cameras" section.
+- [ ] **6.3 All-cameras view.** Needs 6.2.
+  Do: the view switch and "All cameras". One `<cam-player>` per camera, keyed by camera id, each with its own status (the viewer now keeps a status per camera, not one). "Watch alone" goes to "One camera". Leaving "All cameras" removes the other players, which is what closes their streams.
+  Done when: both cameras play at once on the phone and the computer; after going back to "One camera" the app log shows the other stream closed within a few seconds; after logout every stream is closed; a lost connection on one camera shows on that card only.
+- [ ] **6.4 Snapshot route.** Needs 2.5. Independent of 6.1 to 6.3.
+  USER: decide §8.4 (where stills come from) before this step starts; the other answer removes this step and changes 6.5.
+  Do: `GET /api/snapshot/{id}` in a new `snapshot.rs`: needs a session, 404 for an id not in the config, and builds the upstream address itself as `http://<go2rtc host>/api/frame.jpeg?src=<id>` from the configured id (invariant 2), never from anything else in the request. It answers `image/jpeg` with go2rtc's bytes, 502 when go2rtc cannot be reached, takes longer than a few seconds, or sends an empty body (§3: `frame.jpeg` answers 200 with nothing when the camera cannot be opened), and refuses a body over a fixed size. `no-store` already applies under `/api/`. For the request, use an HTTP client that is already in `Cargo.lock` through axum (hyper-util) if its features allow; if a new crate would be needed, stop and ask. Extend the stand-in go2rtc in `tests/common/` to serve a frame.
+  Done when: tests cover no cookie → 401, unknown id → 404, the picture passed through with its content type, an empty upstream body → 502, an unreachable upstream → 502; an ignored-by-default end-to-end test gets a real JPEG (it starts with the bytes `FF D8`) from the real go2rtc; `cargo test`, `clippy` and `fmt` are clean; the README's route list and §4's table have the new route.
+- [ ] **6.5 Still pictures for the other cameras.** Needs 6.2 and 6.4.
+  Do: in "One camera", each other camera's card shows a still from `/api/snapshot/<id>`, dimmed, with "Last image N min ago" (elm/time becomes a direct dependency; "just now" under a minute). A still is fetched when the viewer opens and when a camera stops being the live one, not on a timer: the point of the still is that the camera is not being streamed. While it loads, or if it fails, the card keeps the tinted box from 6.2 and says "No image yet". A 401 from the route is handled like any other 401: back to the login screen.
+  Done when: opening the viewer shows a still of the other camera within a few seconds; switching cameras refreshes the still of the one just left; the age counts up; a few seconds after a switch, with the viewer in "One camera", go2rtc holds a connection to the live camera only (check `/api/streams`); after logout a request for a snapshot gets 401.
+- [ ] **6.6 Full screen.** Needs 6.3.
+  Do: the full-screen button on each live picture. The click is handled in TypeScript, inside the click itself, because browsers only allow full screen from a user's action and an Elm command may arrive too late; check this against the browsers' documentation before choosing where the handler lives. The element made full screen is the picture's container, so the name, status and leave button over it stay visible; CSS (`:fullscreen`) shows the leave button. On a phone, ask for landscape with `screen.orientation.lock` and carry on if the browser refuses. Where the browser cannot make an element full screen (iPhone), hide the button.
+  Done when: on the user's phone and computer, full screen opens from both views, shows the name and status, and closes with the button, with Escape, and with the phone's back gesture; the stream keeps playing through the change; the console reports no CSP violation.
+- [ ] **6.7 Deploy and check.** Needs 6.1 to 6.6.
+  Do: rebuild the image and restart the stack. Bring `README.md` up to date where it describes the viewer.
+  USER: from the phone on mobile data and from the computer, go through login, both views, switching, stills, full screen, both themes and logout.
+  Done when: every check is recorded as passed in §3, and the checks of step 5.3 that touch the new route pass from outside (`/api/snapshot/cam1` without a cookie gives 401).
+
 ## 6. Definition of MVP done
 
 A user with a password and an authenticator app can log in from a phone outside the house, watch either camera, and switch between them. A visitor without both factors can reach the login page and nothing else. The instance runs either publicly or VPN-only from documented instructions. No secret is in git, and the user has been able to read and follow every step's diff.
@@ -277,9 +325,9 @@ Roughly in order of value. Each is independent of the others unless noted.
 
 1. **Quality switch.** Add `stream2` per camera as a low-bandwidth option; default to it on small screens. Home upload speed is the likely bottleneck for 2K video.
 2. **Audio toggle.** Remove `#media=video`, request audio in the player, start muted. Check Safari, which lacks Opus in MSE.
-3. **Both cameras at once.** A two-up view, using `stream2` for the tiles.
+3. **Both cameras at once.** The view itself is now M6 (step 6.3). Left here: using `stream2` for its tiles, which needs item 1.
 4. **Login visibility and passkeys.** A log line and optional notification for each new login and each lockout; a "remember this device" option; passkeys (WebAuthn) as a phishing-resistant alternative to typed codes.
-5. **Wider device support.** A proxied HLS or MJPEG fallback for browsers without MSE; snapshot poster frames from `frame.jpeg` while connecting.
+5. **Wider device support.** A proxied HLS or MJPEG fallback for browsers without MSE; snapshot poster frames from `frame.jpeg` while connecting (M6 adds the snapshot route in step 6.4, for the cameras that are not live).
 6. **Permissions.** Persistent sessions and per-user camera access.
 7. **Recording.** Motion clips or continuous recording to disk with retention. This is a large step; consider adopting Frigate instead of building it.
 8. **Operations.** CI that runs `cargo test`, `clippy` and `elm make`; a routine for bumping pinned versions; putting the cameras on a network segment with no internet access.
@@ -290,3 +338,5 @@ Decided against unless needs change: WebRTC (extra exposed UDP port for about ha
 
 1. **WAN port (public mode).** Let's Encrypt can only validate on WAN port 443 or 80. Recommended: forward WAN 443 → server 8443, giving the URL `https://<PUBLIC_HOST>/`. Alternative if 443 is not available: forward WAN 80 → Caddy's HTTP port for validation only, and serve the site on any other WAN port. A self-signed certificate on an arbitrary port is possible but trains you to click through browser warnings, so it is not recommended.
 2. **Public, VPN-only, or both.** The plan builds both modes. Which one this instance runs day to day can wait until 5.4 shows whether the VPN is reliable on your devices.
+3. **Font (M6).** The design uses Figtree. Recommended: ship the font file with the app, so every device shows the same letters and no request leaves this site. Alternative: keep the device's own font, which adds nothing to the repository and looks a little different on each device. Decide before step 6.1.
+4. **Where the still pictures come from (M6).** Planned: the server fetches one from go2rtc when asked (step 6.4), so a still is there as soon as the viewer opens. Alternative: the browser keeps the last frame it showed. That needs no backend change, but a camera has no picture until it has been watched, and none again after a reload. Decide before step 6.4.
