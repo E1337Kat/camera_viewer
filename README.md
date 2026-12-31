@@ -132,7 +132,7 @@ docker compose ps
 
 `app` and `go2rtc` should show `healthy`. Only `caddy` may show a published port, written with an arrow: `192.168.0.10:8443->8443/tcp`. If the server runs a firewall such as `ufw`, allow TCP port 8443 in it.
 
-**Private mode:** open `https://192.168.0.10:8443`. The browser warns about the certificate, because it comes from Caddy's own certificate authority, until the device is told to trust that authority. Its root certificate can be copied out with `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt`.
+**Private mode:** open `https://192.168.0.10:8443`. The browser warns about the certificate, because it comes from Caddy's own certificate authority, until the device is told to trust that authority. [Trusting the certificate](#trusting-the-certificate) says how.
 
 **Public mode:** watch Caddy fetch the test certificate.
 
@@ -198,6 +198,99 @@ docker compose up -d --force-recreate app caddy
 Run `docker compose` from a shell that has not loaded `.env` with `source` or `.`: Compose prefers a variable from the shell over the same one in the file, and would start the old mode.
 
 Certificates for both modes are kept in the `caddy-data` volume, so switching back does not ask Let's Encrypt for a new one.
+
+## Using it over a VPN
+
+In private mode on a VPN address, nothing of this is reachable from the internet. The router forwards no port, and only devices that have joined your VPN can so much as load the login page. The password and the code are still required.
+
+The app does not care which VPN it is. It needs one thing: an address of the server that only VPN members can reach.
+
+### Settings
+
+1. Find the server's VPN address. With ZeroTier the interface name starts with `zt`:
+
+```bash
+ip -4 -brief addr show | grep '^zt'
+```
+
+2. In `.env`, set `MODE=private`, and set both `BIND_ADDR` and `PRIVATE_HOST` to that address.
+3. In `config/app.toml`, set `public_origin` to `"https://VPN_ADDRESS:8443"`.
+4. Recreate the two containers, as in [Switching between public and private mode](#switching-between-public-and-private-mode).
+5. If the router forwarded port 443 for public mode, remove that rule.
+
+Then check that Caddy listens on the VPN address and nowhere else:
+
+```bash
+ss -tln | grep ':8443'
+```
+
+It must print one line, with the VPN address in front of `:8443`. If the server runs a firewall, allow TCP port 8443 on the VPN interface.
+
+### Trusting the certificate
+
+In private mode the certificate comes from a certificate authority that Caddy made for itself on first start. No device knows it, so every device that uses the site has to be given its root certificate once. Copy it out of the container:
+
+```bash
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ~/caddy-root.crt
+```
+
+The file is not secret, and can be sent to a device by any means: AirDrop, email, a USB cable. On the device it shows up under the name `Caddy Local Authority`. Never copy `root.key`, which lies next to it: whoever holds that key can make certificates these devices will trust.
+
+| Device | Steps |
+|---|---|
+| iPhone, iPad | Open the file. The phone says "Profile Downloaded". In Settings, tap **Profile Downloaded**, then **Install**. Then, as a separate step, go to Settings → General → About → Certificate Trust Settings and switch the certificate on under "Enable full trust for root certificates". Without that second step Safari still refuses it. |
+| Android | Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → **CA certificate**, then pick the file. The names of these menus differ between makers and versions. Chrome uses the certificate; Firefox has its own setting for it. |
+| Mac | Open Keychain Access, select the **login** keychain, and drag the file onto it. Double-click the new entry, open **Trust**, and choose **Always Trust**. Safari and Chrome use it. |
+| Windows | Open the file, choose **Install Certificate…**, then "Place all certificates in the following store", and select **Trusted Root Certification Authorities**. Edge and Chrome use it. |
+| Linux, Chrome or Chromium | `certutil -d sql:$HOME/.local/share/pki/nssdb -A -t "C,," -n "Caddy Local Authority" -i ~/caddy-root.crt` (the tool is in the package `libnss3-tools`; older installs keep the database in `$HOME/.pki/nssdb`). |
+| Firefox on a computer | Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import, and tick "Trust this CA to identify websites". Firefox keeps its own list and ignores the system's. |
+
+The root certificate is valid for ten years and stays the same as long as the `caddy-data` volume is kept. The certificate of the site itself is replaced every few hours, which devices that trust the root never notice.
+
+**Without it,** the browser shows a certificate warning. Clicking past the warning is a poor substitute. The exception a browser makes covers one certificate, and Caddy replaces the site's certificate several times a day, so the warning keeps coming back. The warning that appears when someone is truly intercepting the connection looks the same, and a habit of clicking past it removes the protection that HTTPS gives the password and the video.
+
+### ZeroTier checklist
+
+Written from ZeroTier's documentation as of December 2026. Other VPNs need the same things under other names: every device joined, every device allowed in, and a path between them.
+
+1. **Create a network** at `central.zerotier.com` with **New Network**. Keep it private: a public network lets in anyone who knows its ID.
+2. **Join the server.** Install ZeroTier on it, then:
+
+```bash
+sudo zerotier-cli join NETWORK_ID
+```
+
+3. **Join the phone.** Install the ZeroTier One app, add the same network ID, and switch the network on. The app sets itself up as the phone's VPN.
+4. **Authorise each device.** A private network admits nobody by itself. In the console, open the network's **Member Devices**, find the device marked "Not Authorized", and choose **Authorize** from its menu. In the older console at `my.zerotier.com`, tick the device's **Auth** checkbox.
+5. **Check the server's membership.**
+
+```bash
+sudo zerotier-cli listnetworks
+```
+
+   The status must be `OK`, and the last column is the server's VPN address. `ACCESS_DENIED` means the device is not authorised yet, `NOT_FOUND` means the network ID is wrong, and `REQUESTING_CONFIGURATION` should pass within a minute.
+
+6. **Check the path to the phone**, with the phone connected:
+
+```bash
+sudo zerotier-cli peers
+```
+
+   The phone's line should say `DIRECT`. `RELAY` means the two could not reach each other and the traffic goes through ZeroTier's servers; it works, but video may be slow or stutter.
+
+7. **Firewall.** ZeroTier talks over UDP port 9993. Allow it in the server's own firewall, and do not block outgoing UDP. Nothing is forwarded in the router. A router with UPnP or NAT-PMP switched on makes a direct path more likely.
+
+### When a device cannot reach the page
+
+- The VPN is switched off on the phone, or the phone has just changed between Wi-Fi and mobile data. ZeroTier can take about a minute to find its way again.
+- The device is not authorised in the console, or it joined another network ID.
+- The server's firewall allows UDP 9993 but not TCP 8443 on the VPN interface. A VPN interface is subject to the firewall like any other.
+- The path is `RELAY` because a network on the way blocks UDP or rewrites addresses in a way ZeroTier cannot get through. Try another network on the phone's side to tell which end it is.
+- The VPN's address range overlaps the range of the Wi-Fi the phone is on. Give the VPN a range that no network you use has.
+- The page loads but the login is refused with no message about the password: `public_origin` in `config/app.toml` is not exactly the address in the browser, port included.
+- After a restart of the server, Caddy is not running. Docker will not start a container whose address does not exist yet, and does not try again later, so Caddy stays down if Docker started before the VPN had its address. Run `docker compose up -d` once the VPN is up.
+
+A lost phone needs two things: take it out of the VPN in the console (**Deauthorize**), and replace its owner's block as described under [Users](#users).
 
 ## Logs
 

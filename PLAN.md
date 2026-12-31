@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2, M3 and M4 are done (M4's browser and phone checks were run by the user, on 2026-12-30 and 2026-12-31). In M5, steps 5.1 (the login throttle) and 5.2 (the public certificate) are done, and the instance runs in public mode; step 5.3 (the check from outside and the README runbook) is done too, which completes the MVP in public mode (§6). Step 5.4 (VPN-only) is open and optional. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2, M3 and M4 are done (M4's browser and phone checks were run by the user, on 2026-12-30 and 2026-12-31). In M5, steps 5.1 (the login throttle) and 5.2 (the public certificate) are done, and the instance runs in public mode; step 5.3 (the check from outside and the README runbook) is done too, which completes the MVP in public mode (§6). Step 5.4 (VPN-only) is open and optional: its README section is written, but nothing in it has been tried yet, because the user chose to keep the site in public mode for now. What is left of it is listed in the step. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -136,9 +136,17 @@ Deployment host
 - Installed in step 0.2: Rust 1.101.0 with clippy and rustfmt (rustup, in `~/.cargo/bin`), Elm 0.19.4 (`~/.local/bin/elm`, checksum matched the GitHub release). Images must build with Docker's classic builder, without the buildx plugin: the `Dockerfile` must not use BuildKit features (`RUN --mount`, `ADD --checksum`, heredocs).
 - Host port 80 is not available to this project, so HTTP-01 is not used.
 
+VPN-only mode (step 5.4, written 2026-12-31, not yet tried)
+- ZeroTier is installed on the server. `zerotier-cli` needs root (it reads `/var/lib/zerotier-one/authtoken.secret`), so the network's status and the peers could not be read; `ip -4 -brief addr show | grep '^zt'` shows the address without root.
+- Docker and a bind address that is not there, tested: `docker run -p 192.0.2.1:18443:80 --restart unless-stopped …` fails with "Error starting userland proxy: listen tcp4", and the container stays in state `created` with no restarts. `docker.service` is not ordered after `zerotier-one` on this host and `net.ipv4.ip_nonlocal_bind` is 0. So in VPN-only mode Caddy can stay down after a reboot until `docker compose up -d` is run; the README says so. Not tried with a real reboot.
+- From ZeroTier's docs, read 2026-12-31 (`docs.zerotier.com`: start, cli, networks, new-central, routertips, faq/connectionissues): the console is `central.zerotier.com` (New Central; the old one is `my.zerotier.com`); a member is authorised from the network's Member Devices tab, or with the Auth checkbox in the old console; `zerotier-cli listnetworks` statuses are `OK`, `ACCESS_DENIED`, `NOT_FOUND`, `REQUESTING_CONFIGURATION`, `PORT_ERROR`; `zerotier-cli peers` shows `DIRECT` or `RELAY`; it uses UDP 9993 plus two random high ports, wants outgoing UDP unrestricted and no port forwarded. The docs' Android and iOS pages are stubs, so the README's phone steps are a guess until the user has done them.
+- ZeroTier's docs carry an incident notice dated 2026-12-29: its hosted controllers were rebuilt with new keys, and a network created before 2026-12-24 has to be replaced by a new one with a new ID. Check `sudo zerotier-cli listnetworks` before relying on it.
+- From Caddy's docs: the local authority's root certificate is valid 3600 days, its intermediate 7 days, a site certificate 12 hours; the files are in `pki/authorities/local` under the data directory, and the root's name is `Caddy Local Authority - <year> ECC Root`.
+- Certificate steps in the README, by source. Read in the maker's documentation: iPhone (Apple 102390 and 102400), Mac (Keychain Access guide), Windows (the "Trusted Root Certification Authorities" wizard), Chrome on Linux (Chromium's `cert_management.md`). Written from memory, because Google's help page covers only Wi-Fi certificates and Mozilla's page would not load: Android and Firefox. The Android and Windows rows are the ones still to confirm on a real device.
+
 **Not yet verified — check at the step named**
-- How to trust Caddy's private certificate on a phone, and whether the phone's browser allows the video WebSocket without it → step 5.4.
-- Current ZeroTier setup steps → step 5.4.
+- Whether the Android and Windows steps in the README work as written, and whether a phone's browser plays the video (a WebSocket) when the certificate warning is only clicked past → step 5.4.
+- That the phone steps of the ZeroTier checklist match the app → step 5.4.
 
 ## 4. Repository layout (target)
 
@@ -256,6 +264,7 @@ Public exposure is 5.1, 5.2, then 5.3. A VPN-only instance can skip 5.1 and 5.2 
 - [ ] **5.4 VPN-only mode.** Needs M4. Does not need 5.1 or 5.2.
   Do: write a "Using it over a VPN" section in `README.md`. App side: `MODE=private`, with `PRIVATE_HOST` and `BIND_ADDR` set to the server's VPN address, so Caddy listens on the VPN interface only and the router forwards nothing. Certificate: how to install Caddy's root certificate on a phone and a laptop so the browser trusts the site, and what happens without it. ZeroTier checklist, written from the current ZeroTier docs and tried on the user's devices: join the network, authorise each member, confirm a direct or relayed path, the firewall port it needs, and the usual reasons a peer stays unreachable. Keep the section VPN-neutral where it can be; the app only needs an address to bind to.
   USER: join a phone to the VPN and try it on mobile data.
+  State on 2026-12-31: the README section "Using it over a VPN" is written from the docs (§3). Still to do, in order: the user checks that the ZeroTier network survived the incident in §3 and that the phone is a member; switch the live site to private mode on the ZeroTier address (this takes the public address offline until it is switched back); the checks below; the user installs the root certificate on a phone and a computer and says where the README's steps were wrong; correct the README; decide which mode runs day to day (§8).
   Done when: from a device on the VPN and off the home Wi-Fi, login and both cameras work at the VPN address; with the VPN switched off the address is unreachable; `ss -tln` shows Caddy listening only on the VPN address.
 
 ## 6. Definition of MVP done
