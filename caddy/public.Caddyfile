@@ -1,0 +1,37 @@
+# Public mode (MODE=public in .env): the site on the DDNS name, with a
+# certificate from Let's Encrypt that every browser trusts.
+{
+	# Only TCP is published, so do not offer browsers HTTP/3, which needs UDP.
+	servers {
+		protocols h1 h2
+	}
+
+	# The router forwards its port 443 to port 8443 of the server, and Compose
+	# passes that on to port 8443 here. This makes Caddy listen there. Browsers
+	# and Let's Encrypt still use port 443 of the public name.
+	https_port 8443
+}
+
+{$PUBLIC_HOST} {
+	tls {
+		# Naming one issuer means only Let's Encrypt is asked.
+		issuer acme {
+			# Which Let's Encrypt service: the real one, or the staging one
+			# for trying a setup out. See ACME_CA in .env.example.
+			dir {$ACME_CA}
+
+			# Let's Encrypt proves that this server owns the name by connecting
+			# to it. The HTTP way of doing that needs port 80, which is not
+			# forwarded here. That leaves the TLS way (TLS-ALPN), on port 443.
+			disable_http_challenge
+		}
+	}
+
+	# Browsers that have been here once refuse plain HTTP for this name from
+	# then on, for a year.
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Caddy sets X-Forwarded-For to the caller's address and ignores any value
+	# the caller sent. The login throttle in the app counts on that.
+	reverse_proxy app:8080
+}

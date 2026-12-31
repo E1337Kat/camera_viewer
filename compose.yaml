@@ -12,9 +12,17 @@ services:
     ports:
       # Compose refuses to start when BIND_ADDR is not set. Without that check
       # an empty value would publish the port on every address of the host.
+      # Caddy listens on 8443 in both modes; in public mode the router
+      # forwards its port 443 here.
       - "${BIND_ADDR:?set BIND_ADDR in .env}:8443:8443"
     environment:
-      PRIVATE_HOST: ${PRIVATE_HOST:?set PRIVATE_HOST in .env}
+      # Each Caddyfile uses the host name of its own mode, and Caddy refuses
+      # to start when that one is empty.
+      PRIVATE_HOST: ${PRIVATE_HOST:-}
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      # Public mode only: Let's Encrypt's real service unless .env names
+      # another, such as its staging service.
+      ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
     volumes:
       - type: bind
         source: ./caddy/${MODE:?set MODE in .env}.Caddyfile
@@ -22,8 +30,10 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      # Holds Caddy's own certificate authority. Losing it would mean trusting
-      # a new root certificate on every device.
+      # Holds Caddy's own certificate authority (private mode) and the
+      # Let's Encrypt certificate and account key (public mode). Losing it
+      # would mean trusting a new root certificate on every device, or asking
+      # Let's Encrypt for a new certificate.
       - caddy-data:/data
 
   # Login, sessions and the video proxy. No `ports:` entry: browsers reach it
