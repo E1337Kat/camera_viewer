@@ -10,8 +10,9 @@
   <div id="app"></div>
   <noscript>This page needs JavaScript.</noscript>
   <!-- No inline script: the Content-Security-Policy allows only script files
-       from this site. elm.js is the compiled Elm app; main.js starts it. -->
+       from this site. elm.js is the compiled Elm app; main.js starts it, and
+       is a module so that it can load the video player first. -->
   <script src="/elm.js"></script>
-  <script src="/main.js"></script>
+  <script type="module" src="/main.js"></script>
 </body>
 </html>

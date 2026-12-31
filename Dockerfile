@@ -5,7 +5,8 @@
 # (see compose.yaml), and .dockerignore keeps it out of the build.
 
 # --- Build the UI ---
-FROM debian:trixie-slim AS frontend-build
+# The Node image is here only to run the TypeScript compiler.
+FROM node:26.15.1-trixie-slim AS frontend-build
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates curl
 
@@ -17,6 +18,12 @@ RUN curl --fail --silent --show-error --location --output /tmp/elm.gz \
     && chmod +x /usr/local/bin/elm
 
 WORKDIR /build
+
+# The TypeScript compiler, at exactly the version and checksum recorded in
+# package-lock.json. It needs no install scripts, so none are allowed to run.
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --ignore-scripts
+
 COPY frontend/ ./
 RUN ./build.sh
 

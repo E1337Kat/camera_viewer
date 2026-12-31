@@ -1,0 +1,37 @@
+{
+  // Compiles the browser scripts in ts/ into dist/, where build.sh also puts
+  // the compiled Elm app and the files from static/.
+  "compilerOptions": {
+    "rootDir": "ts",
+    "outDir": "dist",
+
+    // The output is loaded by the browser as it is, with no bundler: imports
+    // stay as written, so they name the .js files that will sit in dist/.
+    "module": "esnext",
+    "target": "es2022",
+    "lib": ["es2022", "dom"],
+    "types": [],
+
+    // Everything the compiler can check, it checks.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    // An `import './file.js'` with no names must point at a real file.
+    "noUncheckedSideEffectImports": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+
+    // Do not report errors inside declaration files. The only one here is
+    // ts/video-rtc.d.ts, generated from go2rtc's player, which has a method
+    // called `onclose` where the browser's HTMLElement has a property of
+    // that name. That file is not ours to fix. The code in ts/ is still
+    // checked against the types the declaration file gives.
+    "skipLibCheck": true
+  },
+  "include": ["ts"]
+}

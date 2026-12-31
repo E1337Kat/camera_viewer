@@ -1,0 +1,8 @@
+{
+  "name": "private-webcam-frontend",
+  "private": true,
+  "description": "Build tools for the UI. Nothing listed here is sent to the browser.",
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

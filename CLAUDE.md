@@ -1,6 +1,6 @@
 # Private Webcam
 
-A small web app that lets logged-in users watch two Tapo C113 cameras from outside the house. Rust (axum) backend, Elm frontend, go2rtc as the media relay, Caddy for TLS, all in Docker Compose. The cameras are inside a home, so a leak is a serious privacy failure. Each instance has a handful of users (here: two), and the project may be shared for others to self-host.
+A small web app that lets logged-in users watch two Tapo C113 cameras from outside the house. Rust (axum) backend, Elm frontend (with a little TypeScript where Elm needs JavaScript), go2rtc as the media relay, Caddy for TLS, all in Docker Compose. The cameras are inside a home, so a leak is a serious privacy failure. Each instance has a handful of users (here: two), and the project may be shared for others to self-host.
 
 ## Working from the plan
 
@@ -31,6 +31,7 @@ Do not weaken any of these without the user's explicit approval. If a task seems
   - A source file growing past about 300 lines is a sign it holds two jobs.
 - Tests accompany backend logic. Handler tests run in-process and need no network.
 - Do not edit the vendored `frontend/static/video-rtc.js`; it moves together with the go2rtc image tag.
+- Browser script that Elm needs is written in TypeScript, in `frontend/ts/`, never in plain JavaScript. Keep `tsconfig.json` strict, and do not write type declarations for `video-rtc.js` by hand: `build.sh` generates them from the file.
 
 ## Commands
 
@@ -46,4 +47,4 @@ Do not weaken any of these without the user's explicit approval. If a task seems
 - End-to-end test against the real go2rtc, from `backend/` (the address is the container's on the Compose network; do not write it into a committed file): `E2E_GO2RTC_URL="ws://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q go2rtc)"):1984" cargo test --test e2e -- --ignored`
 - Add a user: `cargo run -- add-user` from `backend/`, in a real terminal (it asks for a name and a hidden password). It writes no file; it prints the `[[users]]` block for `config/app.toml` and a QR code. Its output is secret.
 
-- Build the UI: `PATH="$HOME/.local/bin:$PATH" ./frontend/build.sh`. It compiles `frontend/src/Main.elm` with `--optimize` and writes `elm.js` plus a copy of `frontend/static/` into `frontend/dist/` (gitignored). A compile error stops the script.
+- Build the UI: `PATH="$HOME/.nvm/versions/node/v20.19.6/bin:$HOME/.local/bin:$PATH" ./frontend/build.sh` (run `npm ci` in `frontend/` once first, with the same PATH; the default Node 16.14 is too old for the TypeScript compiler). It compiles `frontend/src/Main.elm` with `--optimize` to `elm.js`, compiles `frontend/ts/` to `main.js` and `cam-player.js`, and copies `frontend/static/`, all into `frontend/dist/` (gitignored). An Elm or TypeScript error stops the script.
