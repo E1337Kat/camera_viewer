@@ -2,7 +2,7 @@
 
 View two Tapo C113 cameras from outside the house through one authenticated HTTPS endpoint on the home server. Nothing about the cameras is reachable without logging in with a password and a one-time code.
 
-Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2, M3 and M4 are done (M4's browser and phone checks were run by the user, on 2026-12-30 and 2026-12-31). M5 is next: step 5.1 for public exposure, or step 5.4 for VPN-only. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
+Status: plan written 2026-12-30, revised the same day (2FA required in the MVP, VPN-only mode, readability rule). M0, M1, M2, M3 and M4 are done (M4's browser and phone checks were run by the user, on 2026-12-30 and 2026-12-31). In M5, step 5.1 (the login throttle) is done; next is step 5.2 for public exposure, or step 5.4 for VPN-only. The login throttle was moved from M2 to step 5.1 on 2026-12-30, so M2's later steps and M5's steps were renumbered. Tick a step's box when its "Done when" checks have passed.
 
 ## 1. How to use this plan (for Claude)
 
@@ -110,6 +110,10 @@ Toolchain versions
 - The go2rtc container has no host port, but on Linux its address on the Compose network is reachable from the host. That is how the end-to-end test (`backend/tests/e2e.rs`) reaches it; the test runs the app in-process, so it does not go through Caddy.
 - Static files (step 2.6). tower-http 0.7.1 with `default-features = false` and only the `fs` feature; it brought in mime_guess 2.0.5, http-range-header 0.4.2, tokio-util 0.7.20, bitflags and unicase. Read in `services/fs/serve_dir/mod.rs` and confirmed by tests: `ServeDir::new(dir)` serves `index.html` for `/`, answers only GET and HEAD (anything else gets 405), and answers 404 for a path with a `..` segment, plain or percent-encoded. It sets `Content-Type` from the file extension (`text/html`, `text/javascript`, `text/css`, seen with `curl`), which matters because `nosniff` makes a browser refuse a script or stylesheet sent with the wrong type. It sets no `Cache-Control`.
 - The three security headers are added by one layer in `web.rs`, outermost, so they are also on 401, 403 and 404 answers. For `public_origin = "https://cameras.example.net"` the policy is `default-src 'self'; connect-src 'self' wss://cameras.example.net; media-src 'self' blob:; frame-ancestors 'none'`. Because `public_origin` is written into that header, `config.rs` now allows only letters, digits and `. - _ : [ ]` after its scheme (and after `go2rtc_url`'s).
+- Login throttle (step 5.1). `throttle.rs` counts an attempt as a failure before the password is checked and takes that back when the login succeeds. Counting afterwards would let any number of requests sent at the same moment all be checked, since a password check takes 20 ms or more and none would have failed yet. A refused attempt (429) is not counted and its password is not checked. A successful login removes only its own entry, not the earlier failures. Usernames that belong to nobody are counted like real ones, so a 429 does not show that a name exists.
+- The client address is the last entry of `X-Forwarded-For`, the one Caddy writes. The http crate (1.6.0) has no constant for that header, so `web.rs` names it as text. A login with no header, or one that is not an address, did not come through Caddy (tests, or a request made inside the Compose network); all of those share one count.
+- The login route reads at most 4096 bytes (`DefaultBodyLimit::max` on that route, read in axum-core 0.5.6; axum's default is 2 MB). A larger body is a rejected extractor, which `auth::login` answers with the usual 400. The limit is there because the throttle keeps the usernames of failed logins for 15 minutes: one address can add 5 names per window, so now at most about 20 kB.
+- Known limit of the per-address count: it is per single address. Over IPv6 one caller can hold a whole /64 of addresses, and a network of computers has many addresses either way; the per-username count is what still caps guessing then. Today callers arrive over IPv4 (the router forwards an IPv4 port and Docker's bridge is IPv4).
 - Elm compiler 0.19.4 (2026-12-03), binary `elm-0.19.4-linux-x64.gz` on the `elm/compiler` GitHub releases. The npm wrapper is still at 0.19.3. Read the 0.19.2–0.19.4 release notes before writing Elm.
 - TypeScript 7.1.2 (npm `latest` on 2026-12-31), pinned in `frontend/package.json` and `package-lock.json`. It is the native compiler: the `typescript` package pulls one platform package (`@typescript/typescript-linux-x64`) and neither has an install script, so the image runs `npm ci --ignore-scripts`. It needs Node 16.20 or newer. The host's default Node is 16.14.0, which is too old; Node 20.19.6 is also installed under `~/.nvm/versions/node/` and is the one to put on the PATH. The image builds the UI on `node:26.15.1-trixie-slim` (26 is the active LTS line). Both produce byte-identical `main.js` and `cam-player.js`.
 - TypeScript reads types out of plain JavaScript: `tsc --ignoreConfig --allowJs --declaration --emitDeclarationOnly --outDir ts static/video-rtc.js` writes `ts/video-rtc.d.ts` from the vendored player, with its fields typed from the file's own JSDoc. `build.sh` does this on every build, so `cam-player.ts` is checked against the real file; a misspelt field (`this.modes`) or a wrong type fails the build. That declaration file has one error of its own (`onclose` is a method in `VideoRTC` and a property in `HTMLElement`), which is why `tsconfig.json` sets `skipLibCheck`. `tsc --init` in 7.x suggests `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `noUncheckedSideEffectImports` and `moduleDetection: force`; all are on.
@@ -150,13 +154,13 @@ HTTP surface of the app, complete:
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /healthz` | none | Liveness. Returns `ok` and nothing else. |
-| `POST /api/login` | none, throttled from step 5.1 | JSON `{username, password, code}` → 204 and cookie, or 401, or (from step 5.1) 429. A body that is not that JSON gets 400. |
+| `POST /api/login` | none, throttled | JSON `{username, password, code}` → 204 and cookie, or 401, or 429 with `Retry-After` after 5 failed logins in 15 minutes from one address or for one username. A body that is not that JSON, or is larger than 4096 bytes, gets 400. |
 | `POST /api/logout` | session | Ends the session and its open streams. |
 | `GET /api/session` | session | `{username, cameras: [{id, label}]}` or 401. Elm calls this on load. |
 | `GET /api/stream/{id}` | session | WebSocket, proxied to go2rtc. 403 without our `Origin`, 404 for an id not in the config, 502 if go2rtc cannot be reached. |
 | `GET /*` | none | Static UI files. The UI shell is public; it contains no secrets. |
 
-Every POST needs an `Origin` header equal to `public_origin`, or it gets 403 before anything else is looked at. Every 401, 403 and 400 has an empty body.
+Every POST needs an `Origin` header equal to `public_origin`, or it gets 403 before anything else is looked at. Every 401, 403, 400 and 429 has an empty body.
 
 ## 5. MVP
 
@@ -228,7 +232,7 @@ Every step here ends with `cargo test` and `cargo clippy -- -D warnings` clean. 
 
 Public exposure is 5.1, 5.2, then 5.3. A VPN-only instance can skip 5.1 and 5.2 and does 5.4, then the 5.3 checks that still apply. Both can be set up; `MODE` in `.env` picks which one runs.
 
-- [ ] **5.1 Login throttle.** Needs 2.4 and 3.2. Moved here from M2 on the user's decision (2026-12-30): it is not needed to get a working viewer on the LAN. It must be done before 5.2, because until it exists nothing limits how often a password or a code can be guessed.
+- [x] **5.1 Login throttle.** Needs 2.4 and 3.2. Moved here from M2 on the user's decision (2026-12-30): it is not needed to get a working viewer on the LAN. It must be done before 5.2, because until it exists nothing limits how often a password or a code can be guessed.
   Do: `throttle.rs` counting failed logins in two ways: 5 per client address in 15 minutes, and 5 per username in 15 minutes. Either limit gives 429 with `Retry-After`. Take the address from the `X-Forwarded-For` entry that Caddy sets. Keep counts in memory and prune old entries. Put a comment on the per-username limit explaining the trade: it caps guessing of the 6-digit code even from many addresses, at the cost that someone who knows a username can block new logins for that user (open sessions keep working).
   Done when: tests show the 6th failure from one address gets 429, the 6th failure for one username from six different addresses gets 429, one address's count does not affect another's, and the window expires.
 - [ ] **5.2 Public certificate.** Needs M4, 1.2 and 5.1.

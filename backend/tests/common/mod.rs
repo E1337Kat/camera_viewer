@@ -112,6 +112,21 @@ pub fn login_request(username: &str, password: &str, code: &str) -> Request<Body
         .unwrap()
 }
 
+/// A login request as it reaches the app through Caddy, which names the
+/// caller's address in `X-Forwarded-For`.
+pub fn login_request_from(
+    client_address: &str,
+    username: &str,
+    password: &str,
+    code: &str,
+) -> Request<Body> {
+    let mut request = login_request(username, password, code);
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", client_address.parse().unwrap());
+    request
+}
+
 pub fn get_with_cookie(path: &str, cookie: &str) -> Request<Body> {
     Request::get(path)
         .header(COOKIE, cookie)

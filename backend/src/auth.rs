@@ -4,13 +4,15 @@
 //! Nothing here logs a password, a one-time code or a session token. A
 //! failed login does not log the username either: people type passwords into
 //! the username box by mistake.
+//!
+//! `throttle.rs` limits how often a login can fail.
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::header::{COOKIE, RETRY_AFTER, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::User;
 use crate::session::SessionKey;
-use crate::web::{AppState, unix_time_now};
+use crate::web::{AppState, client_address, unix_time_now};
 use crate::{password, totp};
 
 /// The `__Host-` prefix makes the browser accept the cookie only if it is
@@ -41,14 +43,19 @@ pub(crate) struct LoginRequest {
     code: String,
 }
 
-/// `POST /api/login`: 204 with a session cookie, or 401.
+/// `POST /api/login`: 204 with a session cookie, or 401, or 429 after too
+/// many failed logins.
 ///
 /// Both factors are checked on every attempt, whatever the first one finds,
 /// and every failure gets the same empty 401. The answer and the time it
 /// takes then say nothing about which part was wrong, or whether the
 /// username exists.
+///
+/// The 429 is decided before either factor is looked at, and is the same for
+/// a name that belongs to no user, so it says nothing about them either.
 pub(crate) async fn login(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     request: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Response {
     // The rejection is dropped unread: its text can quote the request body.
@@ -56,6 +63,17 @@ pub(crate) async fn login(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let unix_time = unix_time_now();
+    let client_address = client_address(&headers);
+
+    // From here on the attempt counts as a failed login, until it succeeds.
+    let admitted = state
+        .login_throttle
+        .begin_attempt(client_address, &request.username, unix_time);
+    if let Err(too_many_failures) = admitted {
+        tracing::info!("login refused unexamined: too many failed logins");
+        return too_many_failed_logins(too_many_failures.retry_after_seconds);
+    }
+
     let user = find_user(&state, &request.username);
 
     let stored_hash = user.map(|user| user.password_hash.clone());
@@ -70,10 +88,23 @@ pub(crate) async fn login(
         }
     };
 
+    state
+        .login_throttle
+        .attempt_succeeded(client_address, &user.name, unix_time);
     let token = state.sessions.start(&user.name, unix_time);
     tracing::info!(user = %user.name, "login");
     let cookie = session_cookie(&token, state.sessions.session_ttl_seconds());
     (StatusCode::NO_CONTENT, [(SET_COOKIE, cookie)]).into_response()
+}
+
+/// The answer to a login that the throttle refused: an empty 429 that says
+/// when it is worth trying again.
+fn too_many_failed_logins(retry_after_seconds: u64) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(RETRY_AFTER, retry_after_seconds.to_string())],
+    )
+        .into_response()
 }
 
 /// `POST /api/logout`: ends the session and tells the browser to drop the cookie.

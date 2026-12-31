@@ -2,12 +2,13 @@
 //! `PLAN.md` §4 lists the complete surface.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, ORIGIN, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
@@ -21,6 +22,13 @@ use crate::auth;
 use crate::config::Config;
 use crate::session::SessionStore;
 use crate::stream;
+use crate::throttle::LoginThrottle;
+
+/// The largest login request that is read. A real one is a name, a password
+/// and a code, far smaller than this. Without the limit a request could carry
+/// a username of two megabytes, and the login throttle keeps the usernames of
+/// failed logins in memory for 15 minutes.
+const LOGIN_BODY_LIMIT_BYTES: usize = 4096;
 
 /// Everything the request handlers share. It lives as long as the process.
 pub struct AppState {
@@ -35,6 +43,8 @@ pub struct AppState {
     /// A restart forgets it, so a code seen in the 90 seconds before a
     /// restart could be used once more; that is accepted.
     pub(crate) last_totp_step_by_username: Mutex<HashMap<String, u64>>,
+    /// Counts failed logins and refuses further ones after too many.
+    pub(crate) login_throttle: LoginThrottle,
     /// The `Content-Security-Policy` header sent with every answer. It
     /// depends only on the config, so it is built once.
     content_security_policy: HeaderValue,
@@ -49,6 +59,7 @@ impl AppState {
             ui_directory,
             sessions,
             last_totp_step_by_username: Mutex::new(HashMap::new()),
+            login_throttle: LoginThrottle::default(),
             content_security_policy,
         }
     }
@@ -58,7 +69,10 @@ impl AppState {
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/api/login", post(auth::login))
+        .route(
+            "/api/login",
+            post(auth::login).layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT_BYTES)),
+        )
         .route("/api/logout", post(auth::logout))
         .route("/api/session", get(auth::session))
         .route("/api/stream/{id}", get(stream::stream))
@@ -125,6 +139,26 @@ pub(crate) fn comes_from_our_page(headers: &HeaderMap, config: &Config) -> bool 
     };
     // Browsers write the scheme and host in lower case; the config may not.
     origin.eq_ignore_ascii_case(&config.public_origin)
+}
+
+/// The address a request came from, for the login throttle.
+///
+/// The app sees every connection arrive from Caddy, so the caller's address
+/// has to come from the `X-Forwarded-For` header. Caddy writes the address it
+/// accepted the connection from into that header and throws away whatever
+/// the caller put there (`PLAN.md` §3). The app publishes no port, so from
+/// outside the server only Caddy can reach it, and the header is Caddy's
+/// word and not the caller's.
+///
+/// Should the header ever list several addresses, the last one is the one
+/// Caddy added; those before it would be a caller's claim.
+///
+/// `None` means the header is missing or is not an address: the request did
+/// not come through Caddy. The throttle counts all such requests together.
+pub(crate) fn client_address(headers: &HeaderMap) -> Option<IpAddr> {
+    let forwarded_for = headers.get_all("x-forwarded-for").iter().next_back()?;
+    let address_added_by_caddy = forwarded_for.to_str().ok()?.rsplit(',').next()?;
+    address_added_by_caddy.trim().parse().ok()
 }
 
 /// Marks every answer under `/api/` as not to be stored. They say who is
