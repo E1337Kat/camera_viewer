@@ -1,4 +1,4 @@
-module Api exposing (Camera, Session, getSession, postLogin)
+module Api exposing (Camera, Session, getSession, postLogin, postLogout)
 
 {-| The requests the UI sends to the backend, and the shape of the answers.
 
@@ -53,7 +53,19 @@ postLogin loginDetails toMsg =
         }
 
 
-encodeLoginDetails : { username : String, password : String, code : String } -> Encode.Value
+{-| Ends the session. The backend answers 204 and also closes the session's
+open video streams.
+-}
+postLogout : (Result Http.Error () -> msg) -> Cmd msg
+postLogout toMsg =
+    Http.post
+        { url = "/api/logout"
+        , body = Http.emptyBody
+        , expect = Http.expectWhatever toMsg
+        }
+
+
+encodeLoginDetails :{ username : String, password : String, code : String } -> Encode.Value
 encodeLoginDetails loginDetails =
     Encode.object
         [ ( "username", Encode.string loginDetails.username )
