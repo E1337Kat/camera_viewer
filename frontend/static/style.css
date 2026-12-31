@@ -1,4 +1,4 @@
-/* The whole UI's styling. No framework; plan step 4.3 adds the phone layout. */
+/* The whole UI's styling, written for a phone first. No framework. */
 
 body {
   margin: 0;
@@ -9,15 +9,20 @@ body {
 main {
   max-width: 60rem;
   margin: 0 auto;
-  padding: 1rem;
+  padding: 0 1rem 1rem;
 }
 
 h1 {
-  font-size: 1.5rem;
+  margin: 0.75rem 0;
+  font-size: 1.25rem;
 }
 
-button {
-  padding: 0.5rem 1rem;
+/* 1rem text keeps iOS Safari from zooming in when a field gets focus, and
+   the padding makes every button tall enough to hit with a thumb. */
+button,
+input {
+  box-sizing: border-box;
+  padding: 0.75rem 1rem;
   font: inherit;
   font-size: 1rem;
 }
@@ -37,14 +42,9 @@ button {
   margin-top: 1rem;
 }
 
-/* 1rem text keeps iOS Safari from zooming in when a field gets focus. */
 .login input,
 .login button {
-  box-sizing: border-box;
   width: 100%;
-  padding: 0.5rem;
-  font: inherit;
-  font-size: 1rem;
 }
 
 .login button {
@@ -54,9 +54,12 @@ button {
 /* Viewer screen */
 
 /* The cameras send 16:9 video. Reserving that shape keeps the buttons below
-   from jumping while a stream is still connecting. */
+   from jumping while a stream is still connecting. The height limit is for a
+   phone held sideways, where a full-width picture would not fit the screen;
+   the player then shows the picture centred on the black box. */
 .player {
   aspect-ratio: 16 / 9;
+  max-height: 100vh;
   background: #000;
 }
 
@@ -65,11 +68,23 @@ cam-player {
   height: 100%;
 }
 
+.status {
+  margin: 0.5rem 0;
+}
+
+.status.lost {
+  color: #b00020;
+}
+
 .cameras {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin-top: 1rem;
+}
+
+/* The buttons share the row equally, so two cameras give two wide buttons. */
+.cameras button {
+  flex: 1;
 }
 
 .cameras button[aria-pressed="true"] {
@@ -81,4 +96,12 @@ cam-player {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+}
+
+/* On a narrow screen the picture runs edge to edge: it cancels the page's
+   side padding. */
+@media (max-width: 40rem) {
+  .player {
+    margin: 0 -1rem;
+  }
 }
