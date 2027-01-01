@@ -1,35 +1,21 @@
-module Viewer exposing (Model, Msg, endsSession, init, update, view)
+module Viewer exposing (Model, Msg(..), asksForOtherTheme, endsSession, init, update)
 
-{-| The screen a logged-in user sees: one camera's live picture, how its
-stream is doing, a button per camera, and logout.
+{-| What the viewer screen remembers and how it reacts: which camera is
+live, how its stream is doing, and logging out. `ViewerView` draws it.
 -}
 
 import Api exposing (Camera, Session)
-import ErrorText
-import Html exposing (Html, button, div, p, span, text)
-import Html.Attributes exposing (attribute, class, classList, property, type_)
-import Html.Events exposing (on, onClick)
-import Html.Keyed
 import Http
-import Json.Decode as Decode exposing (Decoder)
-import Json.Encode as Encode
+import Player
 
 
 type alias Model =
     { username : String
     , cameras : List Camera
     , selectedCameraId : Maybe String
-    , playerStatus : PlayerStatus
+    , playerStatus : Player.Status
     , errorText : Maybe String
     }
-
-
-{-| How the selected camera's stream is doing, as `<cam-player>` reports it.
--}
-type PlayerStatus
-    = Connecting
-    | Playing
-    | Lost
 
 
 {-| The viewer as it opens: showing the first camera in the configured list.
@@ -39,15 +25,16 @@ init session =
     { username = session.username
     , cameras = session.cameras
     , selectedCameraId = List.head session.cameras |> Maybe.map .id
-    , playerStatus = Connecting
+    , playerStatus = Player.Connecting
     , errorText = Nothing
     }
 
 
 type Msg
     = CameraChosen String
-    | PlayerStatusChanged PlayerStatus
+    | PlayerStatusChanged Player.Status
     | SessionChecked (Result Http.Error Session)
+    | ThemeButtonPressed
     | LogoutClicked
     | LogoutAnswered (Result Http.Error ())
 
@@ -72,17 +59,31 @@ endsSession msg =
             False
 
 
+{-| Whether this message is a press on the theme button. The button is drawn
+on this screen, but the theme belongs to `Main`, which asks before calling
+`update` and switches the theme itself.
+-}
+asksForOtherTheme : Msg -> Bool
+asksForOtherTheme msg =
+    case msg of
+        ThemeButtonPressed ->
+            True
+
+        _ ->
+            False
+
+
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg viewer =
     case msg of
         CameraChosen cameraId ->
             ( chooseCamera cameraId viewer, Cmd.none )
 
-        PlayerStatusChanged Lost ->
+        PlayerStatusChanged Player.Lost ->
             -- A stream also stops when its session ends, and the player
             -- cannot tell that from a network fault. Asking the backend
             -- can: its 401 sends the user to the login screen.
-            ( { viewer | playerStatus = Lost }, Api.getSession SessionChecked )
+            ( { viewer | playerStatus = Player.Lost }, Api.getSession SessionChecked )
 
         PlayerStatusChanged playerStatus ->
             ( { viewer | playerStatus = playerStatus }, Cmd.none )
@@ -91,6 +92,10 @@ update msg viewer =
             -- The session is still open, or the backend could not be
             -- reached. Either way the player keeps trying; see `endsSession`
             -- for the 401.
+            ( viewer, Cmd.none )
+
+        ThemeButtonPressed ->
+            -- `Main` has already switched the theme; see `asksForOtherTheme`.
             ( viewer, Cmd.none )
 
         LogoutClicked ->
@@ -114,117 +119,4 @@ chooseCamera cameraId viewer =
         viewer
 
     else
-        { viewer | selectedCameraId = Just cameraId, playerStatus = Connecting }
-
-
-view : Model -> Html Msg
-view viewer =
-    div [ class "viewer" ]
-        [ viewPlayer viewer.selectedCameraId
-        , viewPlayerStatus viewer.playerStatus
-        , div [ class "cameras" ]
-            (List.map (viewCameraButton viewer.selectedCameraId) viewer.cameras)
-        , ErrorText.view viewer.errorText
-        , p [ class "account" ]
-            [ span [] [ text ("Logged in as " ++ viewer.username) ]
-            , button [ type_ "button", onClick LogoutClicked ] [ text "Log out" ]
-            ]
-        ]
-
-
-{-| The live picture. `<cam-player>` is defined in `ts/cam-player.ts`.
-
-The element is keyed by the camera id, so choosing another camera replaces
-it with a new one. Changing `src` on the old element would not work: the
-player keeps the connection it already has. Removing the element is also
-what stops the stream after logout.
-
-`src` is set as a property, not as an attribute, because the player reads it
-through a JavaScript setter. The backend only allows letters, digits, `_`
-and `-` in a camera id, so the id needs no escaping here.
-
--}
-viewPlayer : Maybe String -> Html Msg
-viewPlayer selectedCameraId =
-    case selectedCameraId of
-        Just cameraId ->
-            Html.Keyed.node "div"
-                [ class "player" ]
-                [ ( cameraId
-                  , Html.node "cam-player"
-                        [ property "src" (Encode.string ("/api/stream/" ++ cameraId))
-                        , on "status" (Decode.map PlayerStatusChanged playerStatusDecoder)
-                        ]
-                        []
-                  )
-                ]
-
-        Nothing ->
-            p [] [ text "No camera is configured." ]
-
-
-{-| Reads the `status` event of `<cam-player>`. The names are the `Status`
-type in `ts/cam-player.ts`; an event with any other name is ignored.
--}
-playerStatusDecoder : Decoder PlayerStatus
-playerStatusDecoder =
-    Decode.field "detail" Decode.string
-        |> Decode.andThen playerStatusNamed
-
-
-playerStatusNamed : String -> Decoder PlayerStatus
-playerStatusNamed name =
-    case name of
-        "connecting" ->
-            Decode.succeed Connecting
-
-        "playing" ->
-            Decode.succeed Playing
-
-        "lost" ->
-            Decode.succeed Lost
-
-        _ ->
-            Decode.fail ("unknown player status: " ++ name)
-
-
-viewPlayerStatus : PlayerStatus -> Html msg
-viewPlayerStatus playerStatus =
-    -- `role="status"` makes a screen reader announce a change.
-    p
-        [ classList [ ( "status", True ), ( "lost", playerStatus == Lost ) ]
-        , attribute "role" "status"
-        ]
-        [ text (playerStatusText playerStatus) ]
-
-
-playerStatusText : PlayerStatus -> String
-playerStatusText playerStatus =
-    case playerStatus of
-        Connecting ->
-            "Connecting…"
-
-        Playing ->
-            "Live"
-
-        Lost ->
-            "Connection lost. Trying again…"
-
-
-viewCameraButton : Maybe String -> Camera -> Html Msg
-viewCameraButton selectedCameraId camera =
-    button
-        [ type_ "button"
-        , onClick (CameraChosen camera.id)
-        , attribute "aria-pressed" (trueOrFalse (selectedCameraId == Just camera.id))
-        ]
-        [ text camera.label ]
-
-
-trueOrFalse : Bool -> String
-trueOrFalse condition =
-    if condition then
-        "true"
-
-    else
-        "false"
+        { viewer | selectedCameraId = Just cameraId, playerStatus = Player.Connecting }

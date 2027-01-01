@@ -5,8 +5,8 @@ module Login exposing (Model, Msg, empty, update, view, wasAccepted, withError)
 
 import Api
 import ErrorText
-import Html exposing (Html, button, form, input, label, text)
-import Html.Attributes exposing (attribute, class, disabled, for, id, maxlength, required, spellcheck, type_, value)
+import Html exposing (Html, button, div, form, input, label, p, text)
+import Html.Attributes exposing (attribute, class, disabled, for, id, maxlength, placeholder, required, spellcheck, type_, value)
 import Html.Events exposing (onInput, onSubmit)
 import Http
 
@@ -142,13 +142,28 @@ refusalText error =
 
 view : Model -> Html Msg
 view loginForm =
-    form [ class "login", onSubmit Submitted ]
+    form [ class "login card", onSubmit Submitted ]
         [ ErrorText.view loginForm.errorText
-        , label [ for "username" ] [ text "Username" ]
+        , viewUsernameField loginForm.username
+        , viewPasswordField loginForm.password
+        , viewCodeField loginForm.code
+        , button
+            [ type_ "submit"
+            , class "main-button"
+            , disabled loginForm.isWaitingForAnswer
+            ]
+            [ text "Log in" ]
+        ]
+
+
+viewUsernameField : String -> Html Msg
+viewUsernameField username =
+    div [ class "field" ]
+        [ label [ for "username" ] [ text "Username" ]
         , input
             [ id "username"
             , type_ "text"
-            , value loginForm.username
+            , value username
             , onInput UsernameTyped
             , required True
             , spellcheck False
@@ -156,28 +171,45 @@ view loginForm =
             , attribute "autocapitalize" "none"
             ]
             []
-        , label [ for "password" ] [ text "Password" ]
+        ]
+
+
+viewPasswordField : String -> Html Msg
+viewPasswordField password =
+    div [ class "field" ]
+        [ label [ for "password" ] [ text "Password" ]
         , input
             [ id "password"
             , type_ "password"
-            , value loginForm.password
+            , value password
             , onInput PasswordTyped
             , required True
             , attribute "autocomplete" "current-password"
             ]
             []
-        , label [ for "code" ] [ text "Code from your authenticator app" ]
+        ]
+
+
+viewCodeField : String -> Html Msg
+viewCodeField code =
+    div [ class "field" ]
+        [ label [ for "code" ] [ text "Code from your authenticator app" ]
         , input
             [ id "code"
+            , class "code"
             , type_ "text"
-            , value loginForm.code
+            , value code
             , onInput CodeTyped
             , required True
             , maxlength 6
+            , placeholder "000000"
             , attribute "inputmode" "numeric"
             , attribute "autocomplete" "one-time-code"
+
+            -- A screen reader reads the hint out after the label.
+            , attribute "aria-describedby" "code-hint"
             ]
             []
-        , button [ type_ "submit", disabled loginForm.isWaitingForAnswer ]
-            [ text "Log in" ]
+        , p [ id "code-hint", class "hint" ]
+            [ text "Six digits. It changes every 30 seconds." ]
         ]
